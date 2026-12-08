@@ -7,6 +7,7 @@ type SyncOperationType =
   | 'session.create'
   | 'session.update'
   | 'workout.save'
+  | 'setlog.add'
 
 type TelemetryEvent = {
   at: string

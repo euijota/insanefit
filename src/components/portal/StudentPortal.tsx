@@ -371,8 +371,8 @@ export function StudentPortal() {
       studentPortal?.student.studentUserId === currentUser.id &&
       !isSharedGuestStudentId(studentId)
     ) {
-      const load = parseNumericMetric(stepSnapshot.load)
-      const reps = parseNumericMetric(stepSnapshot.reps)
+      const load = parseNumericMetric(currentStep.load)
+      const reps = parseNumericMetric(currentStep.reps)
       enqueueSyncOperation({
         type: 'setlog.add',
         userId: currentUser.id,

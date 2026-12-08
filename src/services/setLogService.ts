@@ -37,18 +37,6 @@ export const saveSetLogRemotely = async (log: SetLogInput, studentUserId: string
   return !error
 }
 
-type SetLogRow = {
-  id: string
-  exercise_key: string
-  exercise_name: string
-  step_id: string
-  step_label: string
-  routine_day: string
-  load: number | null
-  reps: number | null
-  completed_at: string
-}
-
 /** Logs do aluno no formato do historico local, para reaproveitar computeExerciseRecords. */
 export const loadSetLogsRemotely = async (studentId: string): Promise<SeriesHistoryEntry[]> => {
   if (!supabase) return []
@@ -59,7 +47,7 @@ export const loadSetLogsRemotely = async (studentId: string): Promise<SeriesHist
     .order('completed_at', { ascending: false })
     .limit(1200)
   if (error || !data) return []
-  return (data as SetLogRow[]).map((row) => {
+  return data.map((row) => {
     const date = new Date(row.completed_at)
     return {
       id: row.id,

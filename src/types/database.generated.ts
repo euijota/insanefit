@@ -361,6 +361,60 @@ export type Database = {
           },
         ]
       }
+      student_set_logs: {
+        Row: {
+          completed_at: string
+          created_at: string
+          exercise_key: string
+          exercise_name: string
+          id: string
+          load: number | null
+          reps: number | null
+          routine_day: string
+          step_id: string
+          step_label: string
+          student_id: string
+          student_user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string
+          created_at?: string
+          exercise_key: string
+          exercise_name: string
+          id: string
+          load?: number | null
+          reps?: number | null
+          routine_day?: string
+          step_id: string
+          step_label?: string
+          student_id: string
+          student_user_id: string
+        }
+        Update: {
+          completed_at?: string
+          created_at?: string
+          exercise_key?: string
+          exercise_name?: string
+          id?: string
+          load?: number | null
+          reps?: number | null
+          routine_day?: string
+          step_id?: string
+          step_label?: string
+          student_id?: string
+          student_user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "student_set_logs_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       students: {
         Row: {
           access_end_date: string | null
