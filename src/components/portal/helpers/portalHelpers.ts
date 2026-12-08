@@ -51,6 +51,44 @@ export const parseNumericMetric = (value: string): number | null => {
   return parsed
 }
 
+/** 1RM estimado (Epley). Com 1 rep, o 1RM e a propria carga. */
+export const estimateOneRepMax = (load: number, reps: number): number =>
+  reps <= 1 ? load : load * (1 + reps / 30)
+
+export type ExerciseRecord = {
+  name: string
+  oneRepMax: number
+  load: number
+  reps: number
+  dateKey: string
+  dateLabel: string
+}
+
+/** Melhor serie (maior 1RM estimado) por exercicio; empate fica com a mais antiga. */
+export const computeExerciseRecords = (entries: SeriesHistoryEntry[]): ExerciseRecord[] => {
+  const best = new Map<string, ExerciseRecord>()
+  ;[...entries]
+    .sort((a, b) => (a.completedAt < b.completedAt ? -1 : 1))
+    .forEach((entry) => {
+      const load = parseNumericMetric(entry.load)
+      const reps = parseNumericMetric(entry.reps)
+      if (!load || !reps || load <= 0 || reps <= 0) return
+      const oneRepMax = estimateOneRepMax(load, reps)
+      const key = entry.exerciseKey
+      const current = best.get(key)
+      if (current && current.oneRepMax >= oneRepMax) return
+      best.set(key, {
+        name: entry.exerciseName || key,
+        oneRepMax,
+        load,
+        reps,
+        dateKey: entry.dateKey,
+        dateLabel: entry.dateLabel,
+      })
+    })
+  return Array.from(best.values()).sort((a, b) => b.oneRepMax - a.oneRepMax)
+}
+
 export const formatEffortHint = (rpe: string): string => {
   const value = rpe.trim()
   if (!value) return 'esforço confortável'

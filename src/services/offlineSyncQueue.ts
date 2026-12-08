@@ -9,6 +9,7 @@ import {
   updateSessionRemotely,
   updateStudentRemotely,
 } from './trainerStore'
+import { saveSetLogRemotely, type SetLogInput } from './setLogService'
 import { recordSyncEnqueue, recordSyncFlushResult } from './syncTelemetryStore'
 
 const queueStorageKey = 'insanefit:sync_queue:v1'
@@ -20,6 +21,7 @@ export type SyncOperationType =
   | 'session.create'
   | 'session.update'
   | 'workout.save'
+  | 'setlog.add'
 
 type BaseSyncOperation = {
   id: string
@@ -75,6 +77,13 @@ type WorkoutSaveOperation = BaseSyncOperation & {
   }
 }
 
+type SetLogAddOperation = BaseSyncOperation & {
+  type: 'setlog.add'
+  payload: {
+    log: SetLogInput
+  }
+}
+
 export type SyncQueueOperation =
   | StudentCreateOperation
   | StudentUpdateOperation
@@ -82,6 +91,7 @@ export type SyncQueueOperation =
   | SessionCreateOperation
   | SessionUpdateOperation
   | WorkoutSaveOperation
+  | SetLogAddOperation
 
 type EnqueueInput =
   | {
@@ -122,6 +132,12 @@ type EnqueueInput =
       userId: string
       studentId: string
       workout: Exercise[]
+      localUpdatedAt?: string
+    }
+  | {
+      type: 'setlog.add'
+      userId: string
+      log: SetLogInput
       localUpdatedAt?: string
     }
 
@@ -169,6 +185,8 @@ const getOperationEntityKey = (operation: SyncQueueOperation): string => {
       return operation.payload.session.id
     case 'workout.save':
       return operation.payload.studentId
+    case 'setlog.add':
+      return operation.payload.log.id
   }
 }
 
@@ -244,6 +262,15 @@ const buildQueueOperation = (input: EnqueueInput): SyncQueueOperation => {
         localUpdatedAt,
         queuedAt,
         payload: { studentId: input.studentId, workout: input.workout },
+      }
+    case 'setlog.add':
+      return {
+        id,
+        type: input.type,
+        userId: input.userId,
+        localUpdatedAt,
+        queuedAt,
+        payload: { log: input.log },
       }
   }
 }
@@ -329,6 +356,10 @@ const processOperation = async (operation: SyncQueueOperation): Promise<'process
         operation.userId,
       )
       return saved.ok ? 'processed' : 'failed'
+    }
+    case 'setlog.add': {
+      const saved = await saveSetLogRemotely(operation.payload.log, operation.userId)
+      return saved ? 'processed' : 'failed'
     }
   }
 }

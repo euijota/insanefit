@@ -13,6 +13,7 @@ import { useWakeLock } from '../../hooks/useWakeLock'
 import { getExerciseVideoAttachment, normalizeExerciseKey } from '../../utils/exerciseUtils'
 import { isSharedGuestStudentId } from '../../utils/routineShareCodec'
 import { parseDurationToSeconds } from '../../utils/timerUtils'
+import { enqueueSyncOperation, flushSyncQueue } from '../../services/offlineSyncQueue'
 import {
   extractWorkoutRoutineLabelFromNote,
   formatWorkoutRoutineName,
@@ -46,6 +47,7 @@ import {
   normalizeSeriesProgressStore,
   normalizeThumbnailCacheStore,
   parseNumericMetric,
+  computeExerciseRecords,
   resolveExerciseThumbnailAsset,
 } from './helpers/portalHelpers'
 
@@ -133,7 +135,7 @@ const ExerciseThumbButton = ({
 }
 
 export function StudentPortal() {
-  const { handleSignOut } = useAuthContext()
+  const { handleSignOut, currentUser } = useAuthContext()
   const {
     studentPortal,
     syncMessage,
@@ -362,6 +364,33 @@ export function StudentPortal() {
         [studentId]: [nextEntry, ...studentEntries].slice(0, 1200),
       }
     })
+
+    // Envia a serie ao Supabase (via fila offline) para o personal acompanhar a carga.
+    if (
+      currentUser &&
+      studentPortal?.student.studentUserId === currentUser.id &&
+      !isSharedGuestStudentId(studentId)
+    ) {
+      const load = parseNumericMetric(stepSnapshot.load)
+      const reps = parseNumericMetric(stepSnapshot.reps)
+      enqueueSyncOperation({
+        type: 'setlog.add',
+        userId: currentUser.id,
+        log: {
+          id: `${studentId}-${exerciseKey}-${stepId}-${dateKey}`,
+          studentId,
+          exerciseKey,
+          exerciseName: stepMeta.exerciseName,
+          stepId,
+          stepLabel: stepMeta.stepLabel,
+          routineDay: stepMeta.routineDay,
+          load: load && load > 0 ? load : null,
+          reps: reps && reps > 0 ? Math.round(reps) : null,
+          completedAt: now.toISOString(),
+        },
+      })
+      void flushSyncQueue(currentUser.id)
+    }
   }
 
   const updateSeriesStepMetric = (
@@ -616,6 +645,8 @@ export function StudentPortal() {
     const maxCompletions = Math.max(1, ...perDay.map((item) => item.completions))
     return { perDay, maxCompletions }
   }, [seriesHistory])
+
+  const exerciseRecords = useMemo(() => computeExerciseRecords(seriesHistory).slice(0, 5), [seriesHistory])
 
   const topExercises = useMemo(() => {
     const byExercise = new Map<string, { name: string; count: number; load: number }>()
@@ -1358,6 +1389,19 @@ export function StudentPortal() {
                 <span>Repetições (7d)</span>
                 <strong>{progressTrend.perDay.reduce((sum, item) => sum + item.totalReps, 0)}</strong>
               </div>
+            </div>
+
+            <div className="student-progress-top">
+              <h4>Recordes (1RM estimado)</h4>
+              {exerciseRecords.length === 0 && <p className="empty-line">Registre carga e repetições para ver seus recordes.</p>}
+              {exerciseRecords.map((record) => (
+                <div key={record.name} className="student-progress-top-row">
+                  <strong>{getExerciseDisplayName(record.name)}</strong>
+                  <span>
+                    {record.oneRepMax.toFixed(1)} kg · {record.load}kg × {record.reps} · {record.dateLabel}
+                  </span>
+                </div>
+              ))}
             </div>
 
             <div className="student-progress-top">

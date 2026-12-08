@@ -6,6 +6,8 @@ import {
   isRecord,
   formatDateKey,
   parseNumericMetric,
+  estimateOneRepMax,
+  computeExerciseRecords,
   formatEffortHint,
   extractTargetReps,
   extractWorkoutDayFromNote,
@@ -358,5 +360,28 @@ describe('resolveExerciseThumbnailAsset', () => {
       'https://example.com/images/0025.jpg',
     )
     expect(asset).toEqual({ kind: 'image', url: 'https://example.com/images/0025.jpg' })
+  })
+})
+
+describe('1RM e recordes', () => {
+  const mk = (n: number, load: string, reps: string, day: string) => ({
+    id: String(n), completedAt: `${day}T10:00:00.000Z`, dateKey: day, dateLabel: day,
+    routineDay: 'A', exerciseKey: 'supino', exerciseName: 'Supino', stepId: `s${n}`,
+    stepLabel: 'Work', target: '8', load, reps,
+  })
+
+  it('estima 1RM por Epley', () => {
+    expect(estimateOneRepMax(100, 1)).toBe(100)
+    expect(estimateOneRepMax(60, 10)).toBeCloseTo(80)
+  })
+
+  it('escolhe a melhor serie por 1RM e ignora entradas vazias', () => {
+    const records = computeExerciseRecords([
+      mk(1, '60', '10', '2026-12-01'),
+      mk(2, '70', '5', '2026-12-03'),
+      mk(3, '', '8', '2026-12-05'),
+    ])
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ load: 70, reps: 5, dateKey: '2026-12-03' })
   })
 })
