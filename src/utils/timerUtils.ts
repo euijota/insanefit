@@ -28,7 +28,7 @@ export const parseDurationToSeconds = (value: string): number | null => {
   }
 
   const unitRegex =
-    /(\d+)\s*(h|hr|hora|horas|m|min|mins|minuto|minutos|s|sec|seg|segundo|segundos)\b/g
+    /(\d+)\s*(h|hr|hora|horas|m|min|mins|minuto|minutos|s|sec|seg|segundo|segundos)(?![a-z])/g
   let unitMatch: RegExpExecArray | null
   let totalSeconds = 0
 

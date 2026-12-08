@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useAuthContext, useTrainerContext } from '../../context/appContextStore'
 import { hasSupabaseCredentials } from '../../lib/supabase'
+import { extractShareTokenFromInput } from '../../utils/routineShareCodec'
 
 type AuthAudience = 'student' | 'trainer'
 type AuthFormValues = {
@@ -18,8 +19,21 @@ export function AuthScreen() {
     authStudentCode, setAuthStudentCode, handleAuthSubmit,
     handleResendConfirmation, handlePasswordReset,
   } = useAuthContext()
-  const { setAppMode, studentPortal, setSyncMessage } = useTrainerContext()
+  const { setAppMode, studentPortal, setSyncMessage, openSharedRoutineToken } = useTrainerContext()
   const [audience, setAudience] = useState<AuthAudience | null>(null)
+  const [quickLinkOpen, setQuickLinkOpen] = useState(false)
+  const [quickLinkInput, setQuickLinkInput] = useState('')
+  const [quickLinkError, setQuickLinkError] = useState('')
+
+  const handleOpenQuickRoutineLink = () => {
+    const token = extractShareTokenFromInput(quickLinkInput)
+    if (!token) {
+      setQuickLinkError('Link inválido. Cole um link do Insane Fit (#r=1.d....) ou openGym.')
+      return
+    }
+    setQuickLinkError('')
+    openSharedRoutineToken(token)
+  }
 
   const isStudentAudience = audience === 'student'
   const isStudentSignup = isStudentAudience && authMode === 'signup'
@@ -140,6 +154,44 @@ export function AuthScreen() {
                   <strong>PERSONAL</strong>
                   <span>Alunos, treinos e agenda.</span>
                 </button>
+              </div>
+
+              <div className="auth-quick-link-box">
+                {!quickLinkOpen ? (
+                  <button
+                    type="button"
+                    className="btn-ghost auth-quick-link-trigger"
+                    onClick={() => setQuickLinkOpen(true)}
+                  >
+                    Abrir link de treino rápido (Insane Fit / openGym)
+                  </button>
+                ) : (
+                  <div className="auth-quick-link-form">
+                    <label className="field-label" htmlFor="auth-quick-routine-link">
+                      Link do treino (sem precisar de conta)
+                    </label>
+                    <div className="workout-share-url-row">
+                      <input
+                        id="auth-quick-routine-link"
+                        className="field-input"
+                        value={quickLinkInput}
+                        onChange={(event) => {
+                          setQuickLinkInput(event.target.value)
+                          if (quickLinkError) setQuickLinkError('')
+                        }}
+                        placeholder="https://opengym.ch/r/#1.d...."
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={handleOpenQuickRoutineLink}
+                      >
+                        Abrir
+                      </button>
+                    </div>
+                    {quickLinkError && <p className="field-error">{quickLinkError}</p>}
+                  </div>
+                )}
               </div>
             </>
           )}

@@ -72,10 +72,13 @@ export const trainerProfilePixSchema = z.object({
   pix_key: z.string().nullable(),
 })
 
+export const MAX_SAFE_PARSE_ROWS = 5000
+
 export const parseRows = <T>(schema: z.ZodType<T>, value: unknown): T[] => {
   if (!Array.isArray(value)) return []
+  const bounded = value.length > MAX_SAFE_PARSE_ROWS ? value.slice(0, MAX_SAFE_PARSE_ROWS) : value
   const parsedRows: T[] = []
-  value.forEach((item) => {
+  bounded.forEach((item) => {
     const parsed = schema.safeParse(item)
     if (parsed.success) {
       parsedRows.push(parsed.data)

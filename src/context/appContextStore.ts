@@ -14,6 +14,7 @@ import type { ExerciseVideoAttachment, ExerciseVideoCloudStatus, DemoViewerOptio
 import type { ProgressHistoryEntry, WorkoutDraftEditableField, WorkoutDraftItem } from '../types/workout'
 import type { LibraryExercise } from '../data/exerciseLibrary'
 import type { WorkoutTemplate } from '../constants/workoutTemplates'
+import type { DecodedSharedWorkout } from '../utils/routineShareCodec'
 import type { NavItem } from '../utils/exerciseUtils'
 
 export type StudentFormState = {
@@ -107,6 +108,12 @@ export type AppContextType = {
   setAppMode: Dispatch<SetStateAction<'trainer' | 'student'>>
   studentPortal: StudentPortalData | null
   hasTrainerWorkspace: boolean
+  isSharedRoutineUrlActive: boolean
+  sharedRoutineLoading: boolean
+  sharedRoutineError: string
+  sharedRoutine: DecodedSharedWorkout | null
+  exitSharedRoutine: () => void
+  openSharedRoutineToken: (token: string) => void
 
   // Student portal
   studentAccessCode: string
@@ -246,6 +253,7 @@ export type AppContextType = {
   applyRestTimer: (rawValue: string, source: string, autoStart: boolean) => void
   handleStartPauseTimer: () => void
   handleResetTimer: () => void
+  handleAdjustTimer: (deltaSeconds: number) => void
   handleApplyManualTimer: (event: FormEvent<HTMLFormElement>) => void
 
   // Student portal specifics

@@ -1,8 +1,14 @@
-import { useMetaContext, useTrainerContext, useWorkoutContext } from '../../context/appContextStore'
+import {
+  useBillingCoachContext,
+  useMetaContext,
+  useTrainerContext,
+  useWorkoutContext,
+} from '../../context/appContextStore'
 import { getExerciseVideoAttachment } from '../../utils/exerciseUtils'
 import { useWorkoutBuilderState } from './hooks/useWorkoutBuilderState'
 import { WorkoutBuilderLibrary } from './tabs/WorkoutBuilderLibrary'
 import { WorkoutBuilderProtocol } from './tabs/WorkoutBuilderProtocol'
+import { WorkoutSharePanel } from './WorkoutSharePanel'
 
 export function WorkoutView() {
   const {
@@ -10,7 +16,9 @@ export function WorkoutView() {
     setEditingStudent,
     syncMessage,
     setSyncMessage,
+    openSharedRoutineToken,
   } = useTrainerContext()
+  const { coachProfile } = useBillingCoachContext()
   const {
     workoutDraft,
     setWorkoutDraft,
@@ -257,6 +265,23 @@ export function WorkoutView() {
               {finalizeLoading ? 'Aguarde...' : 'Finalizar e proximo dia'}
             </button>
           </div>
+
+          <WorkoutSharePanel
+            studentName={selectedStudent.name}
+            studentObjective={getStudentWorkoutType(selectedStudent)}
+            studentTrainingLevel={getStudentTrainingLevel(selectedStudent)}
+            coachDisplayName={coachProfile.displayName}
+            workoutDraft={workoutDraft}
+            filteredDraft={filteredDraft}
+            activeDraftRoutine={activeDraftRoutine}
+            activeDraftRoutineLabel={activeDraftRoutineLabel}
+            activeDraftDay={activeDraftDay}
+            setWorkoutDraft={setWorkoutDraft}
+            setWorkoutBuilderStep={setWorkoutBuilderStep}
+            handleUpdateRoutineLabel={handleUpdateRoutineLabel}
+            setSyncMessage={setSyncMessage}
+            openSharedRoutineToken={openSharedRoutineToken}
+          />
 
           <div className="workout-day-strip workout-day-strip-basic">
             <label className="field-label" htmlFor="workout-routine-add">Treino</label>

@@ -38,6 +38,7 @@ export type SeriesStepMeta = {
   stepLabel: string
   target: string
   routineDay: string
+  rest?: string
 }
 
 export const noThumbCacheValue = '__none__'

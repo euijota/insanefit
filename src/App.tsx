@@ -35,7 +35,52 @@ function ViewFallback() {
 
 function AppContent() {
   const { authReady, currentUser, passwordRecoveryMode, localAccessGranted } = useAuthContext()
-  const { loading, appMode, studentPortal, activeMenu } = useTrainerContext()
+  const {
+    loading,
+    appMode,
+    studentPortal,
+    activeMenu,
+    sharedRoutineLoading,
+    sharedRoutineError,
+    sharedRoutine,
+    exitSharedRoutine,
+  } = useTrainerContext()
+
+  // Stateless shared workout link (#r=1.d....) — runs without requiring authentication
+  if (sharedRoutineLoading) {
+    return (
+      <div className="auth-stage">
+        <div className="auth-card">
+          <section className="view-skeleton compact" aria-live="polite" aria-label="Abrindo treino compartilhado">
+            <div className="view-skeleton-row" />
+            <div className="view-skeleton-card short" />
+          </section>
+        </div>
+      </div>
+    )
+  }
+
+  if (sharedRoutineError) {
+    return (
+      <div className="auth-stage">
+        <div className="auth-card">
+          <h3>Link de treino indisponivel</h3>
+          <p className="status-line">{sharedRoutineError}</p>
+          <button type="button" className="btn-primary" onClick={exitSharedRoutine}>
+            Voltar ao inicio
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (sharedRoutine && studentPortal) {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <StudentPortal />
+      </Suspense>
+    )
+  }
 
   // Loading
   if (!authReady || loading) {

@@ -1,9 +1,10 @@
 import {
+  buildDatasetMediaUrls,
   exerciseLibrary as coreExerciseLibrary,
   getExerciseCoachCue,
   type LibraryExercise,
 } from '../data/exerciseLibrary'
-// exerciseAnimaticLibrary loaded lazily via loadAnimaticLibrary()
+import { getItemAsync, isIndexedDbSupported, setItemAsync } from '../lib/offlineDb'
 import type { ExerciseVideoAttachment } from '../types/video'
 
 // ---------------------------------------------------------------------------
@@ -33,7 +34,20 @@ const exerciseNameTranslations: Array<[RegExp, string]> = [
   [/\bversion\s*2\b/gi, 'versao 2'],
   [/\bversion\s*3\b/gi, 'versao 3'],
   [/\bbench press\b/gi, 'supino'],
-  [/\bchest press\b/gi, 'press de peito'],
+  [/\bshoulder press\b/gi, 'desenvolvimento'],
+  [/\bchest press\b/gi, 'supino maquina'],
+  [/\bpec deck fly\b/gi, 'peck deck'],
+  [/\bpec deck\b/gi, 'peck deck'],
+  [/\blateral pulldown\b/gi, 'puxada frontal'],
+  [/\blat pulldown\b/gi, 'puxada frontal'],
+  [/\bpreacher curls?\b/gi, 'rosca scott'],
+  [/\bpushdowns?\b/gi, 'triceps pulley'],
+  [/\boverhead triceps extensions?\b/gi, 'triceps frances'],
+  [/\bone arm\b/gi, 'unilateral'],
+  [/\bone leg\b/gi, 'unilateral perna'],
+  [/\blever\b/gi, 'maquina'],
+  [/\brope attachment\b/gi, 'corda'],
+  [/\brope\b/gi, 'corda'],
   [/\bpush up\b/gi, 'flexao'],
   [/\bpull up\b/gi, 'barra fixa'],
   [/\bchin up\b/gi, 'barra fixa supinada'],
@@ -111,19 +125,81 @@ export const getExerciseDisplayName = (exerciseName: string): string => {
 // Biblioteca de exercícios — lazy singletons
 // ---------------------------------------------------------------------------
 
+const EXERCISE_DATASET_CACHE_KEY = 'insane-fit.exercise-dataset:v1'
+
+export type CompactDatasetItem = [
+  string, // id
+  string, // name
+  string, // originalName
+  string, // muscleGroup
+  string, // category
+  string, // equipment
+  string, // difficulty code: b | i | a
+  string, // target
+  string, // mediaSlug or URL
+]
+
+export type CompactDatasetPayload = {
+  v: number
+  base: string
+  items: CompactDatasetItem[]
+}
+
+const mapDifficultyCode = (code: string): LibraryExercise['difficulty'] => {
+  if (code === 'b') return 'beginner'
+  if (code === 'a') return 'advanced'
+  return 'intermediate'
+}
+
+export const isCompactDatasetPayload = (value: unknown): value is CompactDatasetPayload => {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  if (record.v !== 1 || typeof record.base !== 'string' || !Array.isArray(record.items)) {
+    return false
+  }
+  if (record.items.length === 0) return false
+  const first = record.items[0]
+  return Array.isArray(first) && first.length >= 9 && typeof first[0] === 'string' && typeof first[1] === 'string'
+}
+
+export const hydrateCompactDataset = (payload: CompactDatasetPayload): LibraryExercise[] =>
+  payload.items
+    .filter((row) => Array.isArray(row) && row.length >= 9)
+    .map((row) => {
+      const [id, name, originalName, muscleGroup, category, equipment, diffCode, target, mediaSlug] = row
+      const media = buildDatasetMediaUrls(mediaSlug, payload.base)
+      return {
+        id,
+        name,
+        originalName: originalName || undefined,
+        muscleGroup,
+        category,
+        equipment,
+        difficulty: mapDifficultyCode(diffCode),
+        source: 'dataset',
+        target: target || undefined,
+        imageUrl: media.imageUrl || undefined,
+        gifUrl: media.gifUrl || undefined,
+      }
+    })
+
 let _mergedExerciseLibrary: LibraryExercise[] | null = null
+let _datasetLoaded = false
+let _datasetLoadPromise: Promise<LibraryExercise[]> | null = null
+let _mergedLibraryByKey: Map<string, LibraryExercise> | null = null
+const _thumbnailCache = new Map<string, string | undefined>()
 
 export const loadBundledExerciseVideoMap = async (): Promise<Record<string, ExerciseVideoAttachment>> => {
   return {}
 }
 
-function rebuildMergedLibrary(animatic: LibraryExercise[] = []): LibraryExercise[] {
+function rebuildMergedLibrary(datasetExercises: LibraryExercise[] = []): LibraryExercise[] {
   const seen = new Set<string>()
   const merged: LibraryExercise[] = []
 
   ;[
-    ...coreExerciseLibrary.map((item) => ({ ...item, source: (item.source ?? 'core') })),
-    ...animatic,
+    ...coreExerciseLibrary.map((item) => ({ ...item, source: item.source ?? ('core' as const) })),
+    ...datasetExercises,
   ].forEach((item) => {
     const key = normalizeExerciseKey(item.name)
     if (seen.has(key)) return
@@ -132,7 +208,8 @@ function rebuildMergedLibrary(animatic: LibraryExercise[] = []): LibraryExercise
   })
 
   _mergedExerciseLibrary = merged
-  _mergedLibraryByKey = null // invalidate dependent cache
+  _mergedLibraryByKey = null
+  _thumbnailCache.clear()
   return merged
 }
 
@@ -141,11 +218,50 @@ export const getMergedExerciseLibrary = (): LibraryExercise[] => {
   return rebuildMergedLibrary()
 }
 
-export const loadAnimaticLibrary = async (): Promise<LibraryExercise[]> => {
-  return getMergedExerciseLibrary()
+export const loadExerciseDataset = async (): Promise<LibraryExercise[]> => {
+  if (_datasetLoaded) {
+    return getMergedExerciseLibrary()
+  }
+  if (_datasetLoadPromise) {
+    return _datasetLoadPromise
+  }
+
+  _datasetLoadPromise = (async () => {
+    try {
+      if (isIndexedDbSupported()) {
+        const cached = await getItemAsync<unknown>(EXERCISE_DATASET_CACHE_KEY)
+        if (isCompactDatasetPayload(cached)) {
+          _datasetLoaded = true
+          return rebuildMergedLibrary(hydrateCompactDataset(cached))
+        }
+      }
+
+      if (typeof window !== 'undefined' && typeof fetch === 'function') {
+        const response = await fetch('/data/exercises-dataset.min.json')
+        if (response.ok) {
+          const payload: unknown = await response.json()
+          if (isCompactDatasetPayload(payload)) {
+            if (isIndexedDbSupported()) {
+              void setItemAsync(EXERCISE_DATASET_CACHE_KEY, payload)
+            }
+            _datasetLoaded = true
+            return rebuildMergedLibrary(hydrateCompactDataset(payload))
+          }
+        }
+      }
+    } catch {
+      // Offline on first visit or test environment without fetch/IndexedDB: keep core library
+    } finally {
+      _datasetLoadPromise = null
+    }
+
+    return getMergedExerciseLibrary()
+  })()
+
+  return _datasetLoadPromise
 }
 
-let _mergedLibraryByKey: Map<string, LibraryExercise> | null = null
+export const loadAnimaticLibrary = loadExerciseDataset
 
 const getMergedLibraryByKey = (): Map<string, LibraryExercise> => {
   if (_mergedLibraryByKey) return _mergedLibraryByKey
@@ -197,51 +313,63 @@ export const resolveExerciseThumbnail = (exercise: LibraryExercise): string | un
     return exercise.imageUrl || exercise.gifUrl
   }
 
-  // Strip parentheses and equipment descriptors e.g. "Supino Inclinado (Barra)" -> "supino inclinado"
-  const cleanName = exercise.name.replace(/\([^)]*\)/g, '').trim()
-  const cleanKey = normalizeExerciseKey(cleanName)
-
-  // 1. Direct match on cleaned key
-  const directMatch = getMergedExerciseLibrary().find((item) => {
-    if (!item.imageUrl && !item.gifUrl) return false
-    const itemKey = normalizeExerciseKey(item.name)
-    return itemKey.includes(cleanKey) || cleanKey.includes(itemKey)
-  })
-  if (directMatch?.imageUrl || directMatch?.gifUrl) {
-    return directMatch.imageUrl || directMatch.gifUrl
+  const cacheKey = `${exercise.id}::${exercise.name}::${exercise.muscleGroup}`
+  if (_thumbnailCache.has(cacheKey)) {
+    return _thumbnailCache.get(cacheKey)
   }
 
-  // 2. Token/Word match (all clean words > 2 chars must match)
-  const cleanWords = cleanKey.split(/\s+/).filter((w) => w.length > 2)
-  if (cleanWords.length > 0) {
-    const tokenMatch = getMergedExerciseLibrary().find((item) => {
+  const compute = (): string | undefined => {
+    // Strip parentheses and equipment descriptors e.g. "Supino Inclinado (Barra)" -> "supino inclinado"
+    const cleanName = exercise.name.replace(/\([^)]*\)/g, '').trim()
+    const cleanKey = normalizeExerciseKey(cleanName)
+    const library = getMergedExerciseLibrary()
+
+    // 1. Direct match on cleaned key
+    const directMatch = library.find((item) => {
       if (!item.imageUrl && !item.gifUrl) return false
       const itemKey = normalizeExerciseKey(item.name)
-      const origKey = normalizeExerciseKey(item.originalName ?? '')
-      return cleanWords.every((word) => itemKey.includes(word) || origKey.includes(word))
+      return itemKey.includes(cleanKey) || cleanKey.includes(itemKey)
     })
-    if (tokenMatch?.imageUrl || tokenMatch?.gifUrl) {
-      return tokenMatch.imageUrl || tokenMatch.gifUrl
+    if (directMatch?.imageUrl || directMatch?.gifUrl) {
+      return directMatch.imageUrl || directMatch.gifUrl
     }
+
+    // 2. Token/Word match (all clean words > 2 chars must match)
+    const cleanWords = cleanKey.split(/\s+/).filter((w) => w.length > 2)
+    if (cleanWords.length > 0) {
+      const tokenMatch = library.find((item) => {
+        if (!item.imageUrl && !item.gifUrl) return false
+        const itemKey = normalizeExerciseKey(item.name)
+        const origKey = normalizeExerciseKey(item.originalName ?? '')
+        return cleanWords.every((word) => itemKey.includes(word) || origKey.includes(word))
+      })
+      if (tokenMatch?.imageUrl || tokenMatch?.gifUrl) {
+        return tokenMatch.imageUrl || tokenMatch.gifUrl
+      }
+    }
+
+    // 3. Fallback match by first word + muscle group
+    const firstWord = cleanWords[0]
+    if (firstWord) {
+      const wordGroupMatch = library.find((item) => {
+        if (!item.imageUrl && !item.gifUrl) return false
+        return item.muscleGroup === exercise.muscleGroup && normalizeExerciseKey(item.name).includes(firstWord)
+      })
+      if (wordGroupMatch?.imageUrl || wordGroupMatch?.gifUrl) {
+        return wordGroupMatch.imageUrl || wordGroupMatch.gifUrl
+      }
+    }
+
+    // 4. Fallback to any dataset item matching muscle group
+    const groupMatch = library.find(
+      (item) => (item.imageUrl || item.gifUrl) && item.muscleGroup === exercise.muscleGroup,
+    )
+    return groupMatch?.imageUrl || groupMatch?.gifUrl
   }
 
-  // 3. Fallback match by first word + muscle group
-  const firstWord = cleanWords[0]
-  if (firstWord) {
-    const wordGroupMatch = getMergedExerciseLibrary().find((item) => {
-      if (!item.imageUrl && !item.gifUrl) return false
-      return item.muscleGroup === exercise.muscleGroup && normalizeExerciseKey(item.name).includes(firstWord)
-    })
-    if (wordGroupMatch?.imageUrl || wordGroupMatch?.gifUrl) {
-      return wordGroupMatch.imageUrl || wordGroupMatch.gifUrl
-    }
-  }
-
-  // 4. Fallback to any dataset item matching muscle group
-  const groupMatch = getMergedExerciseLibrary().find(
-    (item) => (item.imageUrl || item.gifUrl) && item.muscleGroup === exercise.muscleGroup,
-  )
-  return groupMatch?.imageUrl || groupMatch?.gifUrl
+  const resolved = compute()
+  _thumbnailCache.set(cacheKey, resolved)
+  return resolved
 }
 
 // Re-export para uso interno dos hooks

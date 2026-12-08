@@ -1,6 +1,17 @@
-import { generatedDatasetExercises } from './generatedDatasetExercises';
-import { coreExerciseMediaById } from './coreExerciseMediaMap';
-export type { DatasetExercise } from './generatedDatasetExercises';
+import {
+  DATASET_MEDIA_BASE,
+  buildDatasetMediaUrls,
+  coreExerciseMediaSlugById,
+} from './coreExerciseMediaMap';
+export { DATASET_MEDIA_BASE, buildDatasetMediaUrls };
+
+export interface DatasetExercise extends LibraryExercise {
+  source: 'dataset';
+  originalName: string;
+  target: string;
+  gifUrl: string;
+  imageUrl: string;
+}
 
 export interface LibraryExercise {
   id: string;
@@ -206,19 +217,17 @@ const rawCoreExercises: LibraryExercise[] = [
 ];
 
 export const coreExercises: LibraryExercise[] = rawCoreExercises.map((exercise) => {
-  const media = coreExerciseMediaById[exercise.id]
+  const slug = coreExerciseMediaSlugById[exercise.id];
+  const media = slug ? buildDatasetMediaUrls(slug) : undefined;
   return {
     ...exercise,
     source: 'core',
-    imageUrl: exercise.imageUrl || media?.imageUrl,
-    gifUrl: exercise.gifUrl || media?.gifUrl,
-  }
+    imageUrl: exercise.imageUrl || (media?.imageUrl || undefined),
+    gifUrl: exercise.gifUrl || (media?.gifUrl || undefined),
+  };
 });
 
-export const exerciseLibrary: LibraryExercise[] = [
-  ...coreExercises,
-  ...(generatedDatasetExercises as LibraryExercise[]),
-];
+export const exerciseLibrary: LibraryExercise[] = [...coreExercises];
 
 export const getExercisesByMuscleGroup = (group: string) =>
   exerciseLibrary.filter((e) => e.muscleGroup === group);
