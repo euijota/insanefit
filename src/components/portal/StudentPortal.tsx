@@ -14,6 +14,8 @@ import { getExerciseVideoAttachment, normalizeExerciseKey } from '../../utils/ex
 import { isSharedGuestStudentId } from '../../utils/routineShareCodec'
 import { parseDurationToSeconds } from '../../utils/timerUtils'
 import { enqueueSyncOperation, flushSyncQueue } from '../../services/offlineSyncQueue'
+import { loadSetLogsRemotely } from '../../services/setLogService'
+import { mergeSeriesHistory } from './helpers/mergeSeriesHistory'
 import {
   extractWorkoutRoutineLabelFromNote,
   formatWorkoutRoutineName,
@@ -234,10 +236,46 @@ export function StudentPortal() {
 
   const studentId = studentPortal?.student.id ?? ''
   const exerciseSeriesProgress = studentId ? (seriesProgressByStudent[studentId] ?? {}) : {}
-  const seriesHistory = useMemo(
-    () => (studentId ? (seriesHistoryByStudent[studentId] ?? []) : []),
-    [seriesHistoryByStudent, studentId],
+  const studentUserId = currentUser?.id
+  const canReadSyncedHistory = Boolean(
+    studentId && studentUserId && studentPortal?.student.studentUserId === studentUserId &&
+    !isSharedGuestStudentId(studentId),
   )
+  const [syncedHistory, setSyncedHistory] = useState<{
+    studentId: string
+    userId: string
+    entries: SeriesHistoryEntry[]
+  } | null>(null)
+
+  useEffect(() => {
+    if (!canReadSyncedHistory || !studentUserId) return
+
+    let active = true
+    let request = 0
+    const refresh = async () => {
+      if (!navigator.onLine) return
+      const latest = ++request
+      const entries = await loadSetLogsRemotely(studentId)
+      if (active && latest === request) setSyncedHistory({ studentId, userId: studentUserId, entries })
+    }
+    const reloadHistory = () => { void refresh() }
+
+    reloadHistory()
+    window.addEventListener('online', reloadHistory)
+    window.addEventListener('focus', reloadHistory)
+    return () => {
+      active = false
+      window.removeEventListener('online', reloadHistory)
+      window.removeEventListener('focus', reloadHistory)
+    }
+  }, [canReadSyncedHistory, studentId, studentUserId])
+
+  const seriesHistory = useMemo(() => {
+    const local = seriesHistoryByStudent[studentId] ?? []
+    if (!canReadSyncedHistory || syncedHistory?.studentId !== studentId ||
+      syncedHistory?.userId !== studentUserId) return local
+    return mergeSeriesHistory(local, syncedHistory.entries)
+  }, [canReadSyncedHistory, seriesHistoryByStudent, studentId, studentUserId, syncedHistory])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -1336,7 +1374,7 @@ export function StudentPortal() {
                       <div key={entry.id} className="student-history-entry">
                         <div>
                           <strong>{getExerciseDisplayName(entry.exerciseName)}</strong>
-                          <p>{entry.stepLabel} • alvo {entry.target}</p>
+                          <p>{entry.stepLabel}{entry.target ? ` • alvo ${entry.target}` : ''}</p>
                         </div>
                         <div className="student-history-metrics">
                           <span>{entry.load || '-'} kg</span>
