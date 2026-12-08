@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type { User } from '@supabase/supabase-js'
 import { getPlanDefinition } from '../../data/plans'
+import { hasSupabaseCredentials } from '../../lib/supabase'
 import type { PlanId } from '../../types/billing'
 import { createCheckoutSession } from '../../services/billingStore'
 
@@ -27,7 +28,11 @@ export const createBillingHandlers = ({
     setBillingLoading(false)
 
     if (!changed) {
-      setSyncMessage('Nao foi possivel atualizar o plano agora.')
+      setSyncMessage(
+        hasSupabaseCredentials
+          ? 'Selecao manual disponivel apenas em modo demo offline. Use o checkout para assinar.'
+          : 'Nao foi possivel atualizar o plano agora.',
+      )
       return
     }
 

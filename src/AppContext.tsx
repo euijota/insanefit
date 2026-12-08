@@ -80,6 +80,7 @@ import {
 } from './context/derived/appDerivedState'
 import { clearRecoveryUrlArtifacts } from './context/helpers/recoveryUrl'
 import { renderDemoMedia } from './context/helpers/renderDemoMedia'
+import { useSharedRoutineLink } from './hooks/useSharedRoutineLink'
 import { billingQueryKeys, portalQueryKeys, useBillingProfileQuery, useStudentPortalQuery } from './queries/accountQueries'
 import { trainerQueryKeys, useTrainerDataQuery } from './queries/trainerQueries'
 import { setPlanManually } from './services/billingStore'
@@ -242,6 +243,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRestTimerRemainingSeconds,
     restTimerRunning,
     setRestTimerRunning,
+    restTimerEndAtMs,
+    setRestTimerEndAtMs,
     restTimerInput,
     setRestTimerInput,
     restTimerSource,
@@ -416,7 +419,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useRestTimerEffects({
     restTimerRunning,
     restTimerDone,
+    restTimerEndAtMs,
     setRestTimerRemainingSeconds,
+    setRestTimerEndAtMs,
     setRestTimerRunning,
     setRestTimerDone,
   })
@@ -454,6 +459,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
 
   const {
+    isSharedRoutineUrlActive,
+    sharedRoutineLoading,
+    sharedRoutineError,
+    sharedRoutine,
+    sharedRoutinePortal,
+    exitSharedRoutine,
+    openSharedRoutineToken,
+  } = useSharedRoutineLink(selectedDay, setMergedExerciseLibrary)
+
+  const effectiveStudentPortal = sharedRoutinePortal ?? studentPortal
+  const effectiveAppMode: 'trainer' | 'student' = sharedRoutinePortal ? 'student' : appMode
+
+  const {
     demoOptions,
     activeDemoOption,
     studentPortalWeekSessions,
@@ -463,11 +481,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     demoExercise,
     exerciseVideoMap,
     demoModelIndex,
-    studentPortal,
+    studentPortal: effectiveStudentPortal,
     studentVideoExerciseName,
     studentDemoModelIndex,
     selectedDay,
     doneSessions,
+    mergedExerciseLibrary,
   })
 
   const {
@@ -661,15 +680,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     applyRestTimer,
     handleStartPauseTimer,
     handleResetTimer,
+    handleAdjustTimer,
     handleApplyManualTimer,
   } = createTimerHandlers({
     restTimerRunning,
     restTimerRemainingSeconds,
     restTimerTotalSeconds,
+    restTimerEndAtMs,
     restTimerInput,
     setSyncMessage,
     setRestTimerTotalSeconds,
     setRestTimerRemainingSeconds,
+    setRestTimerEndAtMs,
     setRestTimerInput,
     setRestTimerSource,
     setRestTimerDone,
@@ -740,10 +762,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     loading,
     syncMessage,
     setSyncMessage,
-    appMode,
+    appMode: effectiveAppMode,
     setAppMode,
-    studentPortal,
+    studentPortal: effectiveStudentPortal,
     hasTrainerWorkspace,
+    isSharedRoutineUrlActive,
+    sharedRoutineLoading,
+    sharedRoutineError,
+    sharedRoutine,
+    exitSharedRoutine,
+    openSharedRoutineToken,
     activeMenu,
     handleMenuClick,
     selectedDay,
@@ -784,10 +812,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     loading,
     syncMessage,
     setSyncMessage,
-    appMode,
+    effectiveAppMode,
     setAppMode,
-    studentPortal,
+    effectiveStudentPortal,
     hasTrainerWorkspace,
+    isSharedRoutineUrlActive,
+    sharedRoutineLoading,
+    sharedRoutineError,
+    sharedRoutine,
+    exitSharedRoutine,
+    openSharedRoutineToken,
     activeMenu,
     handleMenuClick,
     selectedDay,
@@ -979,6 +1013,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     applyRestTimer,
     handleStartPauseTimer,
     handleResetTimer,
+    handleAdjustTimer,
     handleApplyManualTimer,
     studentAccessCode,
     setStudentAccessCode,
@@ -1003,6 +1038,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     applyRestTimer,
     handleStartPauseTimer,
     handleResetTimer,
+    handleAdjustTimer,
     handleApplyManualTimer,
     studentAccessCode,
     setStudentAccessCode,

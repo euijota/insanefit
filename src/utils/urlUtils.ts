@@ -8,46 +8,81 @@ export const resolveMediaUrl = (value: string): string => {
   return raw
 }
 
-/** Converte qualquer URL de vídeo para um embed URL (YouTube, Vimeo, etc). */
+const DIRECT_MEDIA_EXTENSION_REGEX = /\.(gif|png|jpe?g|webp|avif|svg|mp4|webm|mov|m4v|ogg)$/i
+
+/** Converte qualquer URL de vídeo confiável para um embed URL seguro (YouTube, Vimeo ou mídia direta HTTPS). */
 export const toYoutubeEmbedUrl = (value: string): string | null => {
   const raw = resolveMediaUrl(value)
   if (!raw) {
     return null
   }
 
+  // Allow safe same-origin relative media paths, rejecting protocol-relative (//) or backslash (/\) tricks.
   if (raw.startsWith('/')) {
-    return raw
+    if (raw.startsWith('//') || raw.startsWith('/\\')) {
+      return null
+    }
+    const cleanPath = raw.split('#')[0].split('?')[0]
+    return DIRECT_MEDIA_EXTENSION_REGEX.test(cleanPath) ? raw : null
   }
 
-  if (/^https?:\/\/www\.youtube\.com\/embed\//i.test(raw)) {
-    return raw
-  }
-
-  const matchWatch = raw.match(/[?&]v=([a-zA-Z0-9_-]{6,})/)
-  if (matchWatch?.[1]) {
-    return `https://www.youtube.com/embed/${matchWatch[1]}?rel=0`
-  }
-
-  const shortMatch = raw.match(/youtu\.be\/([a-zA-Z0-9_-]{6,})/)
-  if (shortMatch?.[1]) {
-    return `https://www.youtube.com/embed/${shortMatch[1]}?rel=0`
-  }
-
-  const shortsMatch = raw.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{6,})/)
-  if (shortsMatch?.[1]) {
-    return `https://www.youtube.com/embed/${shortsMatch[1]}?rel=0`
-  }
-
-  const vimeoMatch = raw.match(/vimeo\.com\/(\d+)/)
-  if (vimeoMatch?.[1]) {
-    return `https://player.vimeo.com/video/${vimeoMatch[1]}`
-  }
-
-  if (!/^https?:\/\//i.test(raw)) {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
     return null
   }
 
-  return raw
+  // Enforce HTTPS for all external embeds and media assets (blocks javascript:, data:, vbscript:, file:, http:).
+  if (parsed.protocol !== 'https:') {
+    return null
+  }
+
+  const host = parsed.hostname.toLowerCase()
+
+  if (
+    (host === 'www.youtube.com' || host === 'youtube.com' || host === 'www.youtube-nocookie.com') &&
+    /^\/embed\/[a-zA-Z0-9_-]{6,}/.test(parsed.pathname)
+  ) {
+    return raw
+  }
+
+  if (host === 'www.youtube.com' || host === 'youtube.com' || host === 'm.youtube.com') {
+    const videoId = parsed.searchParams.get('v')
+    if (videoId && /^[a-zA-Z0-9_-]{6,}$/.test(videoId)) {
+      return `https://www.youtube.com/embed/${videoId}?rel=0`
+    }
+
+    const shortsMatch = parsed.pathname.match(/^\/shorts\/([a-zA-Z0-9_-]{6,})/)
+    if (shortsMatch?.[1]) {
+      return `https://www.youtube.com/embed/${shortsMatch[1]}?rel=0`
+    }
+  }
+
+  if (host === 'youtu.be') {
+    const shortMatch = parsed.pathname.match(/^\/([a-zA-Z0-9_-]{6,})/)
+    if (shortMatch?.[1]) {
+      return `https://www.youtube.com/embed/${shortMatch[1]}?rel=0`
+    }
+  }
+
+  if (host === 'vimeo.com' || host === 'www.vimeo.com') {
+    const vimeoMatch = parsed.pathname.match(/^\/(\d+)/)
+    if (vimeoMatch?.[1]) {
+      return `https://player.vimeo.com/video/${vimeoMatch[1]}`
+    }
+  }
+
+  if (host === 'player.vimeo.com' && /^\/video\/\d+/.test(parsed.pathname)) {
+    return raw
+  }
+
+  // Non-embed external URLs are only permitted when pointing to a direct image/video file over HTTPS.
+  if (DIRECT_MEDIA_EXTENSION_REGEX.test(parsed.pathname)) {
+    return raw
+  }
+
+  return null
 }
 
 /** Infere o tipo de mídia pela URL (image, video, iframe). */
@@ -84,9 +119,23 @@ export const buildDemoOptionsForExercise = (
   exerciseName: string,
   muscleGroup: string | undefined,
   customAttachment?: ExerciseVideoAttachment,
+  fallbackGifUrl?: string,
 ): DemoViewerOption[] => {
   if (!customAttachment) {
-    return []
+    if (!fallbackGifUrl) {
+      return []
+    }
+    return [
+      {
+        id: 'dataset-gif',
+        label: 'Demonstração do exercício',
+        searchQuery: `${exerciseName} ${muscleGroup ?? ''}`.trim(),
+        embedUrl: fallbackGifUrl,
+        mediaType: 'image',
+        source: 'fixed',
+        rawUrl: fallbackGifUrl,
+      },
+    ]
   }
 
   const rawUrl = resolveMediaUrl(customAttachment.rawUrl || customAttachment.embedUrl)

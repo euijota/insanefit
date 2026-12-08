@@ -1,4 +1,5 @@
 import { inferDemoMediaType } from '../../../utils/urlUtils'
+import { normalizeExerciseKey } from '../../../utils/exerciseUtils'
 import { normalizeWorkoutDay } from '../../../utils/workoutProtocol'
 import type { ExerciseVideoAttachment } from '../../../types/video'
 import type { AppContextType } from '../../../context/appContextStore'
@@ -48,6 +49,44 @@ export const parseNumericMetric = (value: string): number | null => {
   const parsed = Number(normalized)
   if (!Number.isFinite(parsed)) return null
   return parsed
+}
+
+/** 1RM estimado (Epley). Com 1 rep, o 1RM e a propria carga. */
+export const estimateOneRepMax = (load: number, reps: number): number =>
+  reps <= 1 ? load : load * (1 + reps / 30)
+
+export type ExerciseRecord = {
+  name: string
+  oneRepMax: number
+  load: number
+  reps: number
+  dateKey: string
+  dateLabel: string
+}
+
+/** Melhor serie (maior 1RM estimado) por exercicio; empate fica com a mais antiga. */
+export const computeExerciseRecords = (entries: SeriesHistoryEntry[]): ExerciseRecord[] => {
+  const best = new Map<string, ExerciseRecord>()
+  ;[...entries]
+    .sort((a, b) => (a.completedAt < b.completedAt ? -1 : 1))
+    .forEach((entry) => {
+      const load = parseNumericMetric(entry.load)
+      const reps = parseNumericMetric(entry.reps)
+      if (!load || !reps || load <= 0 || reps <= 0) return
+      const oneRepMax = estimateOneRepMax(load, reps)
+      const key = entry.exerciseKey
+      const current = best.get(key)
+      if (current && current.oneRepMax >= oneRepMax) return
+      best.set(key, {
+        name: entry.exerciseName || key,
+        oneRepMax,
+        load,
+        reps,
+        dateKey: entry.dateKey,
+        dateLabel: entry.dateLabel,
+      })
+    })
+  return Array.from(best.values()).sort((a, b) => b.oneRepMax - a.oneRepMax)
 }
 
 export const formatEffortHint = (rpe: string): string => {
@@ -106,6 +145,7 @@ export const resolveExerciseThumbnailAsset = (
   _exerciseName: string,
   _muscleGroup: string | undefined,
   customAttachment?: ExerciseVideoAttachment,
+  fallbackImageUrl?: string,
 ): ExerciseThumbAsset => {
   if (customAttachment) {
     const customUrl = customAttachment.rawUrl || customAttachment.embedUrl
@@ -115,6 +155,9 @@ export const resolveExerciseThumbnailAsset = (
     const videoId = extractYoutubeVideoId(customUrl) ?? extractYoutubeVideoId(customAttachment.embedUrl)
     if (videoId) return { kind: 'youtube', videoId }
     if (mediaType === 'iframe') return { kind: 'video' }
+  }
+  if (fallbackImageUrl) {
+    return { kind: 'image', url: fallbackImageUrl }
   }
   return { kind: 'none' }
 }
@@ -273,4 +316,42 @@ export const buildExerciseSeriesSteps = (
   }
 
   return steps
+}
+
+export const findPreviousStepExecution = (
+  entries: SeriesHistoryEntry[],
+  exerciseKey: string,
+  stepId: string,
+  todayKey: string,
+  exerciseName?: string,
+  stepLabel?: string,
+): SeriesHistoryEntry | null => {
+  const candidates = entries.filter(
+    (entry) =>
+      entry.dateKey !== todayKey &&
+      (entry.load.trim().length > 0 || entry.reps.trim().length > 0),
+  )
+  if (candidates.length === 0) return null
+
+  const byDateDesc = [...candidates].sort((a, b) =>
+    a.completedAt === b.completedAt ? 0 : a.completedAt < b.completedAt ? 1 : -1,
+  )
+
+  const exactMatch = byDateDesc.find(
+    (entry) => entry.exerciseKey === exerciseKey && entry.stepId === stepId,
+  )
+  if (exactMatch) return exactMatch
+
+  if (exerciseName && stepLabel) {
+    const normalizedTarget = normalizeExerciseKey(exerciseName)
+    return (
+      byDateDesc.find(
+        (entry) =>
+          normalizeExerciseKey(entry.exerciseName) === normalizedTarget &&
+          entry.stepLabel === stepLabel,
+      ) ?? null
+    )
+  }
+
+  return null
 }

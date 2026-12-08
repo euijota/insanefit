@@ -93,7 +93,7 @@ export function WorkoutBuilderLibrary(props: WorkoutBuilderLibraryProps) {
     showAdvancedLibraryTools, setShowAdvancedLibraryTools,
     activeDraftDay, activeDraftRoutine, activeDraftRoutineLabel, draftNameKeys, draftMatchCount,
     totalLibraryPages, safeLibraryPage, visibleLibraryExercises, visiblePages,
-    handleClearLibraryFilters, handleOpenManualCreate,
+    handleClearLibraryFilters, handleOpenManualCreate, handleEditExerciseVideo,
     extractYoutubeVideoId, buildYoutubeThumbUrl,
     muscleGroups, mergedExerciseLibrary, workoutTemplates,
     getExerciseDisplayName, renderDemoMedia, libraryExercises,
@@ -136,8 +136,8 @@ export function WorkoutBuilderLibrary(props: WorkoutBuilderLibraryProps) {
 
         <div className="library-clean-actions">
           <select aria-label="Filtrar por fonte" className="field-input" value={sourceFilter} onChange={(event) => { setLibraryPage(1); setSourceFilter(event.target.value as 'Todos' | 'core' | 'dataset') }}>
-            <option value="Todos">Todas as fontes ({sourceSummary.core + (sourceSummary.dataset ?? 1324)})</option>
-            <option value="dataset">Base 1.324 Exercícios</option>
+            <option value="Todos">Todas as fontes ({sourceSummary.core + (sourceSummary.dataset ?? 0)})</option>
+            <option value="dataset">Base {sourceSummary.dataset || 1324} Exercícios</option>
             <option value="core">Biblioteca Base Nativa ({sourceSummary.core})</option>
           </select>
           <button type="button" className="btn-secondary" onClick={handleClearLibraryFilters}>Limpar filtros</button>
@@ -214,13 +214,19 @@ export function WorkoutBuilderLibrary(props: WorkoutBuilderLibraryProps) {
             const thumbUrl = resolveExerciseThumbnail(exercise)
             return (
               <article key={exercise.id} className="library-item mfit-card">
-                <div className="library-thumb library-thumb-static" aria-hidden="true">
+                <button
+                  type="button"
+                  className="library-thumb library-thumb-static"
+                  onClick={() => handleEditExerciseVideo(exercise)}
+                  aria-label={`Ver demonstração de ${getExerciseDisplayName(exercise.name)}`}
+                  title="Ver demonstração"
+                >
                   {thumbUrl ? (
-                    <img src={thumbUrl} alt="" className="exercise-thumb-img" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '4px' }} />
+                    <img src={thumbUrl} alt="" className="exercise-thumb-img" loading="lazy" decoding="async" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '4px' }} />
                   ) : (
                     <span>{exercise.muscleGroup.slice(0, 3).toUpperCase()}</span>
                   )}
-                </div>
+                </button>
                 <div className="library-item-text">
                   <strong>{getExerciseDisplayName(exercise.name)}</strong>
                   <div className="library-pill-row">
@@ -266,7 +272,7 @@ export function WorkoutBuilderLibrary(props: WorkoutBuilderLibraryProps) {
               <>
                 {renderDemoMedia(activeDemoOption, `Video ${getExerciseDisplayName(demoExercise.name)}`)}
                 {activeDemoOption.rawUrl && (
-                  <a className="demo-link" href={activeDemoOption.rawUrl} target="_blank" rel="noreferrer">
+                  <a className="demo-link" href={activeDemoOption.rawUrl} target="_blank" rel="noopener noreferrer">
                     Abrir link original
                   </a>
                 )}

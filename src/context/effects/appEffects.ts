@@ -503,37 +503,99 @@ export const useWorkoutDraftSyncEffect = ({
 type TimerDeps = {
   restTimerRunning: boolean
   restTimerDone: boolean
+  restTimerEndAtMs: number | null
   setRestTimerRemainingSeconds: Dispatch<SetStateAction<number>>
+  setRestTimerEndAtMs: Dispatch<SetStateAction<number | null>>
   setRestTimerRunning: Dispatch<SetStateAction<boolean>>
   setRestTimerDone: Dispatch<SetStateAction<boolean>>
+}
+
+const triggerRestCompleteFeedback = () => {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([140, 70, 140])
+    }
+  } catch {
+    // ignore unsupported vibration errors
+  }
+
+  try {
+    if (typeof window === 'undefined') return
+    const win = window as Window & { webkitAudioContext?: typeof AudioContext }
+    const AudioCtx = window.AudioContext ?? win.webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(880, ctx.currentTime)
+    gain.gain.setValueAtTime(0.08, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25)
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.26)
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined)
+    }, 350)
+  } catch {
+    // ignore Web Audio autoplay/env restrictions
+  }
 }
 
 export const useRestTimerEffects = ({
   restTimerRunning,
   restTimerDone,
+  restTimerEndAtMs,
   setRestTimerRemainingSeconds,
+  setRestTimerEndAtMs,
   setRestTimerRunning,
   setRestTimerDone,
 }: TimerDeps) => {
   useEffect(() => {
-    if (!restTimerRunning) return
+    if (!restTimerRunning || restTimerEndAtMs === null) return
 
-    const intervalId = window.setInterval(() => {
-      setRestTimerRemainingSeconds((current) => {
-        if (current <= 1) {
-          window.clearInterval(intervalId)
-          setRestTimerRunning(false)
-          setRestTimerDone(true)
-          return 0
-        }
-        return current - 1
-      })
-    }, 1000)
+    let finished = false
+    const syncRemaining = () => {
+      if (finished) return
+      const next = Math.max(0, Math.ceil((restTimerEndAtMs - Date.now()) / 1000))
+      if (next <= 0) {
+        finished = true
+        setRestTimerRemainingSeconds(0)
+        setRestTimerRunning(false)
+        setRestTimerEndAtMs(null)
+        setRestTimerDone(true)
+        triggerRestCompleteFeedback()
+        return
+      }
+      setRestTimerRemainingSeconds((prev) => (prev === next ? prev : next))
+    }
+
+    syncRemaining()
+    const intervalId = window.setInterval(syncRemaining, 250)
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncRemaining()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
 
     return () => {
       window.clearInterval(intervalId)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
     }
-  }, [restTimerRunning, setRestTimerRemainingSeconds, setRestTimerRunning, setRestTimerDone])
+  }, [
+    restTimerRunning,
+    restTimerEndAtMs,
+    setRestTimerRemainingSeconds,
+    setRestTimerEndAtMs,
+    setRestTimerRunning,
+    setRestTimerDone,
+  ])
 
   useEffect(() => {
     if (!restTimerDone) return

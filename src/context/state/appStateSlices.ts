@@ -274,6 +274,7 @@ export const useTimerStateSlice = () => {
   const [restTimerTotalSeconds, setRestTimerTotalSeconds] = useState(60)
   const [restTimerRemainingSeconds, setRestTimerRemainingSeconds] = useState(60)
   const [restTimerRunning, setRestTimerRunning] = useState(false)
+  const [restTimerEndAtMs, setRestTimerEndAtMs] = useState<number | null>(null)
   const [restTimerInput, setRestTimerInput] = useState('60s')
   const [restTimerSource, setRestTimerSource] = useState('Descanso livre')
   const [restTimerDone, setRestTimerDone] = useState(false)
@@ -285,6 +286,8 @@ export const useTimerStateSlice = () => {
     setRestTimerRemainingSeconds,
     restTimerRunning,
     setRestTimerRunning,
+    restTimerEndAtMs,
+    setRestTimerEndAtMs,
     restTimerInput,
     setRestTimerInput,
     restTimerSource,

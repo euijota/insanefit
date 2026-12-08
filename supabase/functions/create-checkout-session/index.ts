@@ -31,40 +31,35 @@ const json = (status: number, payload: Record<string, unknown>) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   })
 
-const isAllowedRedirectUrl = (value: string, reqOrigin?: string | null): boolean => {
+const isAllowedRedirectUrl = (value: string): boolean => {
   try {
     const url = new URL(value)
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return false
-
     const hostname = url.hostname.toLowerCase()
-    if (hostname === 'localhost' || hostname === '127.0.0.1') return true
+    const allowLocalhost = Deno.env.get('ALLOW_LOCALHOST_REDIRECTS') === 'true'
+
+    if (allowLocalhost && (hostname === 'localhost' || hostname === '127.0.0.1')) {
+      return url.protocol === 'http:' || url.protocol === 'https:'
+    }
+
+    if (url.protocol !== 'https:') return false
 
     const envOrigins = Deno.env.get('ALLOWED_REDIRECT_ORIGINS')
       ?.split(',')
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean) ?? []
 
-    if (envOrigins.length > 0) {
-      return envOrigins.some((origin) => {
-        try {
-          const allowedUrl = new URL(origin)
-          return url.origin.toLowerCase() === allowedUrl.origin.toLowerCase()
-        } catch {
-          return url.hostname.toLowerCase() === origin.toLowerCase()
-        }
-      })
+    if (envOrigins.length === 0) {
+      return false
     }
 
-    if (reqOrigin) {
+    return envOrigins.some((origin) => {
       try {
-        const reqUrl = new URL(reqOrigin)
-        if (url.origin.toLowerCase() === reqUrl.origin.toLowerCase()) return true
+        const allowedUrl = new URL(origin)
+        return url.origin.toLowerCase() === allowedUrl.origin.toLowerCase()
       } catch {
-        // Ignore invalid reqOrigin
+        return hostname === origin
       }
-    }
-
-    return false
+    })
   } catch {
     return false
   }
@@ -189,8 +184,11 @@ serve(async (req) => {
     return json(400, { error: 'invalid_payload' })
   }
 
-  const reqOrigin = req.headers.get('origin') ?? req.headers.get('referer')
-  if (!isAllowedRedirectUrl(body.successUrl, reqOrigin) || !isAllowedRedirectUrl(body.cancelUrl, reqOrigin)) {
+  if (body.plan !== 'pro' && body.plan !== 'studio') {
+    return json(400, { error: 'invalid_plan' })
+  }
+
+  if (!isAllowedRedirectUrl(body.successUrl) || !isAllowedRedirectUrl(body.cancelUrl)) {
     return json(400, { error: 'invalid_redirect_urls' })
   }
 

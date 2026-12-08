@@ -5,7 +5,7 @@ export function RestTimer() {
   const {
     restTimerSource, restTimerRemainingSeconds, restTimerRunning, restTimerDone,
     restTimerProgress, restTimerInput, setRestTimerInput,
-    handleStartPauseTimer, handleResetTimer, handleApplyManualTimer,
+    handleStartPauseTimer, handleResetTimer, handleAdjustTimer, handleApplyManualTimer,
   } = useTimerPortalContext()
 
   return (
@@ -29,8 +29,14 @@ export function RestTimer() {
       </div>
 
       <div className="timer-actions">
+        <button type="button" className="btn-secondary" onClick={() => handleAdjustTimer(-15)}>
+          -15s
+        </button>
         <button type="button" className="btn-primary" onClick={handleStartPauseTimer}>
           {restTimerRunning ? 'Pausar' : 'Iniciar'}
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => handleAdjustTimer(15)}>
+          +15s
         </button>
         <button type="button" className="btn-secondary" onClick={handleResetTimer}>
           Reset

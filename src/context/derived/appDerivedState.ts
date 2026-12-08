@@ -157,6 +157,7 @@ type DemoDerivedParams = {
   studentDemoModelIndex: number
   selectedDay: string
   doneSessions: string[]
+  mergedExerciseLibrary: LibraryExercise[]
 }
 
 export const useExerciseDemoDerivedState = ({
@@ -168,11 +169,17 @@ export const useExerciseDemoDerivedState = ({
   studentDemoModelIndex,
   selectedDay,
   doneSessions,
+  mergedExerciseLibrary,
 }: DemoDerivedParams) => {
   const demoOptions = useMemo<DemoViewerOption[]>(() => {
     if (!demoExercise) return []
     const attachment = getExerciseVideoAttachment(demoExercise.name, exerciseVideoMap)
-    return buildDemoOptionsForExercise(demoExercise.name, demoExercise.muscleGroup, attachment)
+    return buildDemoOptionsForExercise(
+      demoExercise.name,
+      demoExercise.muscleGroup,
+      attachment,
+      demoExercise.gifUrl,
+    )
   }, [demoExercise, exerciseVideoMap])
 
   const activeDemoOption = demoOptions[Math.min(demoModelIndex, Math.max(demoOptions.length - 1, 0))]
@@ -204,14 +211,22 @@ export const useExerciseDemoDerivedState = ({
     const effectiveExercise = targetExercise ?? studentPortal.workout[0]
     if (!effectiveExercise) return null
 
-    const source = findLibraryExerciseByName(effectiveExercise.name)
+    const source =
+      mergedExerciseLibrary.find(
+        (item) => normalizeExerciseKey(item.name) === normalizeExerciseKey(effectiveExercise.name),
+      ) ?? findLibraryExerciseByName(effectiveExercise.name)
     const attachment = getExerciseVideoAttachment(effectiveExercise.name, exerciseVideoMap)
-    const options = buildDemoOptionsForExercise(effectiveExercise.name, source?.muscleGroup, attachment)
+    const options = buildDemoOptionsForExercise(
+      effectiveExercise.name,
+      source?.muscleGroup,
+      attachment,
+      source?.gifUrl,
+    )
     if (options.length === 0) return null
     const activeOption = options[Math.min(studentDemoModelIndex, Math.max(options.length - 1, 0))]
 
     return { exerciseName: effectiveExercise.name, options, activeOption }
-  }, [activeStudentVideoExerciseName, exerciseVideoMap, studentDemoModelIndex, studentPortal])
+  }, [activeStudentVideoExerciseName, exerciseVideoMap, mergedExerciseLibrary, studentDemoModelIndex, studentPortal])
 
   return {
     demoOptions,

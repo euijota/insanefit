@@ -10,7 +10,7 @@ export const renderDemoMedia = (option: DemoViewerOption | undefined, title: str
       <a
         href={option.embedUrl}
         target="_blank"
-        rel="noreferrer"
+        rel="noopener noreferrer"
         className="demo-search-card"
       >
         <span className="demo-search-icon">▶</span>
@@ -38,6 +38,7 @@ export const renderDemoMedia = (option: DemoViewerOption | undefined, title: str
       src={option.embedUrl}
       className="demo-iframe"
       loading="lazy"
+      sandbox="allow-scripts allow-same-origin allow-presentation"
       referrerPolicy="strict-origin-when-cross-origin"
       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
       allowFullScreen

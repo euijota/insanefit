@@ -6,6 +6,8 @@ import {
   isRecord,
   formatDateKey,
   parseNumericMetric,
+  estimateOneRepMax,
+  computeExerciseRecords,
   formatEffortHint,
   extractTargetReps,
   extractWorkoutDayFromNote,
@@ -16,7 +18,10 @@ import {
   normalizeSeriesProgressStore,
   normalizeThumbnailCacheStore,
   buildExerciseSeriesSteps,
+  findPreviousStepExecution,
+  resolveExerciseThumbnailAsset,
 } from './portalHelpers'
+import type { SeriesHistoryEntry } from './portalTypes'
 
 describe('toPositiveInt', () => {
   it('parses positive int from string', () => {
@@ -246,5 +251,137 @@ describe('buildExerciseSeriesSteps', () => {
     })
     // 2 work sets * 3 cluster blocks = 6
     expect(steps.filter((s) => s.label.includes('Cluster'))).toHaveLength(6)
+  })
+})
+
+describe('findPreviousStepExecution', () => {
+  const baseEntries: SeriesHistoryEntry[] = [
+    {
+      id: 'today-1',
+      completedAt: '2026-12-07T14:00:00.000Z',
+      dateKey: '2026-12-07',
+      dateLabel: '07/12',
+      routineDay: 'Seg',
+      exerciseKey: 'Supino Reto::0::st-1',
+      exerciseName: 'Supino Reto',
+      stepId: 'supino-reto-work-1',
+      stepLabel: 'Série principal 1',
+      target: '8-10',
+      load: '85',
+      reps: '8',
+    },
+    {
+      id: 'prev-newest',
+      completedAt: '2026-12-04T14:00:00.000Z',
+      dateKey: '2026-12-04',
+      dateLabel: '04/12',
+      routineDay: 'Seg',
+      exerciseKey: 'Supino Reto::0::st-1',
+      exerciseName: 'Supino Reto',
+      stepId: 'supino-reto-work-1',
+      stepLabel: 'Série principal 1',
+      target: '8-10',
+      load: '80',
+      reps: '10',
+    },
+    {
+      id: 'prev-older',
+      completedAt: '2026-12-01T14:00:00.000Z',
+      dateKey: '2026-12-01',
+      dateLabel: '01/12',
+      routineDay: 'Seg',
+      exerciseKey: 'Supino Reto::0::st-1',
+      exerciseName: 'Supino Reto',
+      stepId: 'supino-reto-work-1',
+      stepLabel: 'Série principal 1',
+      target: '8-10',
+      load: '75',
+      reps: '10',
+    },
+    {
+      id: 'prev-empty',
+      completedAt: '2026-12-05T14:00:00.000Z',
+      dateKey: '2026-12-05',
+      dateLabel: '05/12',
+      routineDay: 'Seg',
+      exerciseKey: 'Supino Reto::0::st-1',
+      exerciseName: 'Supino Reto',
+      stepId: 'supino-reto-work-1',
+      stepLabel: 'Série principal 1',
+      target: '8-10',
+      load: '',
+      reps: '',
+    },
+  ]
+
+  it('ignores today entries and empty metrics, returning most recent prior execution', () => {
+    const prev = findPreviousStepExecution(
+      baseEntries,
+      'Supino Reto::0::st-1',
+      'supino-reto-work-1',
+      '2026-12-07',
+      'Supino Reto',
+      'Série principal 1',
+    )
+    expect(prev?.id).toBe('prev-newest')
+    expect(prev?.load).toBe('80')
+    expect(prev?.reps).toBe('10')
+  })
+
+  it('falls back to normalized exerciseName and stepLabel when exercise index changed', () => {
+    const prev = findPreviousStepExecution(
+      baseEntries,
+      'Supino Reto::3::st-1',
+      'supino-reto-work-1',
+      '2026-12-07',
+      'supino reto',
+      'Série principal 1',
+    )
+    expect(prev?.id).toBe('prev-newest')
+  })
+
+  it('returns null when only today or empty entries exist', () => {
+    const prev = findPreviousStepExecution(
+      [baseEntries[0], baseEntries[3]],
+      'Supino Reto::0::st-1',
+      'supino-reto-work-1',
+      '2026-12-07',
+    )
+    expect(prev).toBeNull()
+  })
+})
+
+describe('resolveExerciseThumbnailAsset', () => {
+  it('uses static fallbackImageUrl when no custom attachment exists', () => {
+    const asset = resolveExerciseThumbnailAsset(
+      'Supino Reto (Barra)',
+      'Peito',
+      undefined,
+      'https://example.com/images/0025.jpg',
+    )
+    expect(asset).toEqual({ kind: 'image', url: 'https://example.com/images/0025.jpg' })
+  })
+})
+
+describe('1RM e recordes', () => {
+  const mk = (n: number, load: string, reps: string, day: string) => ({
+    id: String(n), completedAt: `${day}T10:00:00.000Z`, dateKey: day, dateLabel: day,
+    routineDay: 'A', exerciseKey: 'supino', exerciseName: 'Supino', stepId: `s${n}`,
+    stepLabel: 'Work', target: '8', load, reps,
+  })
+
+  it('estima 1RM por Epley', () => {
+    expect(estimateOneRepMax(100, 1)).toBe(100)
+    expect(estimateOneRepMax(60, 10)).toBeCloseTo(80)
+  })
+
+  it('escolhe a melhor serie por 1RM e ignora entradas vazias', () => {
+    const records = computeExerciseRecords([
+      mk(1, '60', '10', '2026-12-01'),
+      mk(2, '70', '5', '2026-12-03'),
+      mk(3, '', '8', '2026-12-05'),
+    ])
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ load: 70, reps: 5, dateKey: '2026-12-03' })
   })
 })

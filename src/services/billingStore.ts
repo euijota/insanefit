@@ -101,29 +101,30 @@ export const persistLocalBillingProfile = (
   writeStorage(scopedKey(billingStorageKey, userId), profile)
 }
 
+export const isTrustedStripeCheckoutUrl = (value: string): boolean => {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    return host === 'checkout.stripe.com' || host === 'billing.stripe.com'
+  } catch {
+    return false
+  }
+}
+
 export const setPlanManually = async (
   plan: PlanId,
   userId?: string,
 ): Promise<boolean> => {
+  // Never allow client-side manual plan upgrades when connected to Supabase production/cloud.
+  if (hasSupabaseCredentials) {
+    return false
+  }
+
   const nextProfile: BillingProfile = {
     ...defaultBillingProfile,
     plan,
     subscriptionStatus: plan === 'free' ? 'inactive' : 'active',
-  }
-
-  if (hasSupabaseCredentials && userId && supabase) {
-    const { error } = await supabase.from('trainer_profiles').upsert({
-      user_id: userId,
-      plan,
-      subscription_status: nextProfile.subscriptionStatus,
-      stripe_customer_id: null,
-      stripe_subscription_id: null,
-      current_period_end: null,
-    })
-
-    if (error) {
-      return false
-    }
   }
 
   persistLocalBillingProfile(nextProfile, userId)
@@ -178,10 +179,10 @@ export const createCheckoutSession = async (
 
   const payload = result.data as { url?: string } | null
 
-  if (!payload?.url) {
+  if (!payload?.url || !isTrustedStripeCheckoutUrl(payload.url)) {
     return {
       ok: false,
-      message: 'A resposta de checkout veio sem URL de redirecionamento.',
+      message: 'URL de checkout invalida retornada pelo servidor.',
     }
   }
 

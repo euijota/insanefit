@@ -1,3 +1,4 @@
+import { StudentLoadRecords } from './StudentLoadRecords'
 import { useMetaContext, useTrainerContext } from '../../context/appContextStore'
 
 export function StudentDetail() {
@@ -268,6 +269,7 @@ export function StudentDetail() {
               </div>
             )}
           </div>
+          <StudentLoadRecords key={selectedStudent.id} studentId={selectedStudent.id} />
         </div>
       )}
     </section>

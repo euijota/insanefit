@@ -8,7 +8,14 @@ import {
   useWorkoutContext,
 } from '../../context/appContextStore'
 import { RestTimer } from '../timer/RestTimer'
-import { getExerciseVideoAttachment } from '../../utils/exerciseUtils'
+import { FloatingRestTimer } from '../timer/FloatingRestTimer'
+import { useWakeLock } from '../../hooks/useWakeLock'
+import { getExerciseVideoAttachment, normalizeExerciseKey } from '../../utils/exerciseUtils'
+import { isSharedGuestStudentId } from '../../utils/routineShareCodec'
+import { parseDurationToSeconds } from '../../utils/timerUtils'
+import { enqueueSyncOperation, flushSyncQueue } from '../../services/offlineSyncQueue'
+import { loadSetLogsRemotely } from '../../services/setLogService'
+import { mergeSeriesHistory } from './helpers/mergeSeriesHistory'
 import {
   extractWorkoutRoutineLabelFromNote,
   formatWorkoutRoutineName,
@@ -33,6 +40,7 @@ import {
   extractTargetReps,
   extractWorkoutDayFromNote,
   extractWorkoutRoutineFromNote,
+  findPreviousStepExecution,
   formatDateKey,
   formatDateLabel,
   formatEffortHint,
@@ -41,6 +49,7 @@ import {
   normalizeSeriesProgressStore,
   normalizeThumbnailCacheStore,
   parseNumericMetric,
+  computeExerciseRecords,
   resolveExerciseThumbnailAsset,
 } from './helpers/portalHelpers'
 
@@ -82,6 +91,7 @@ const ExerciseThumbButton = ({
           alt=""
           className="exercise-thumb-image"
           loading="lazy"
+          decoding="async"
           onError={() => setImageFailed(true)}
         />
       )}
@@ -92,6 +102,7 @@ const ExerciseThumbButton = ({
           alt=""
           className="exercise-thumb-image"
           loading="lazy"
+          decoding="async"
           onLoad={() => {
             setThumbnailCache((current) => {
               if (current[asset.videoId] === activeCandidate.quality) return current
@@ -126,16 +137,21 @@ const ExerciseThumbButton = ({
 }
 
 export function StudentPortal() {
-  const { handleSignOut } = useAuthContext()
+  const { handleSignOut, currentUser } = useAuthContext()
   const {
     studentPortal,
     syncMessage,
+    setSyncMessage,
     hasTrainerWorkspace,
+    selectedStudent,
+    handleMenuClick,
     doneSessions,
     selectedDay,
     setSelectedDay,
     toggleSession,
     setAppMode,
+    sharedRoutine,
+    exitSharedRoutine,
   } = useTrainerContext()
   const {
     studentPortalWeekSessions,
@@ -147,9 +163,15 @@ export function StudentPortal() {
     applyRestTimer,
   } = useTimerPortalContext()
   const { coachProfile } = useBillingCoachContext()
-  const { exerciseVideoMap } = useWorkoutContext()
+  const {
+    exerciseVideoMap,
+    setWorkoutDraft,
+    setWorkoutBuilderOpen,
+    setWorkoutBuilderStep,
+  } = useWorkoutContext()
   const {
     weekDays,
+    mergedExerciseLibrary,
     renderDemoMedia,
     getExerciseDisplayName,
     getStudentTrainingLevel,
@@ -162,6 +184,27 @@ export function StudentPortal() {
   const progressStorageKey = 'insanefit-series-progress'
   const progressHistoryStorageKey = 'insanefit-series-history'
   const thumbnailStorageKey = 'insanefit-thumb-cache-v1'
+  const autoRestStorageKey = 'insanefit-auto-rest-v1'
+  const wakeLockStorageKey = 'insanefit-wake-lock-v1'
+
+  const [autoStartRest, setAutoStartRest] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true
+    try {
+      const saved = window.localStorage.getItem(autoRestStorageKey)
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
+  const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true
+    try {
+      const saved = window.localStorage.getItem(wakeLockStorageKey)
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
   const [seriesProgressByStudent, setSeriesProgressByStudent] = useState<SeriesProgressByStudent>(() => {
     if (typeof window === 'undefined') return {}
     try {
@@ -193,10 +236,46 @@ export function StudentPortal() {
 
   const studentId = studentPortal?.student.id ?? ''
   const exerciseSeriesProgress = studentId ? (seriesProgressByStudent[studentId] ?? {}) : {}
-  const seriesHistory = useMemo(
-    () => (studentId ? (seriesHistoryByStudent[studentId] ?? []) : []),
-    [seriesHistoryByStudent, studentId],
+  const studentUserId = currentUser?.id
+  const canReadSyncedHistory = Boolean(
+    studentId && studentUserId && studentPortal?.student.studentUserId === studentUserId &&
+    !isSharedGuestStudentId(studentId),
   )
+  const [syncedHistory, setSyncedHistory] = useState<{
+    studentId: string
+    userId: string
+    entries: SeriesHistoryEntry[]
+  } | null>(null)
+
+  useEffect(() => {
+    if (!canReadSyncedHistory || !studentUserId) return
+
+    let active = true
+    let request = 0
+    const refresh = async () => {
+      if (!navigator.onLine) return
+      const latest = ++request
+      const entries = await loadSetLogsRemotely(studentId)
+      if (active && latest === request) setSyncedHistory({ studentId, userId: studentUserId, entries })
+    }
+    const reloadHistory = () => { void refresh() }
+
+    reloadHistory()
+    window.addEventListener('online', reloadHistory)
+    window.addEventListener('focus', reloadHistory)
+    return () => {
+      active = false
+      window.removeEventListener('online', reloadHistory)
+      window.removeEventListener('focus', reloadHistory)
+    }
+  }, [canReadSyncedHistory, studentId, studentUserId])
+
+  const seriesHistory = useMemo(() => {
+    const local = seriesHistoryByStudent[studentId] ?? []
+    if (!canReadSyncedHistory || syncedHistory?.studentId !== studentId ||
+      syncedHistory?.userId !== studentUserId) return local
+    return mergeSeriesHistory(local, syncedHistory.entries)
+  }, [canReadSyncedHistory, seriesHistoryByStudent, studentId, studentUserId, syncedHistory])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -256,15 +335,13 @@ export function StudentPortal() {
 
   const toggleSeriesStep = (exerciseKey: string, stepId: string, stepMeta?: SeriesStepMeta) => {
     if (!studentId) return
-    let nextDone = false
-    let stepSnapshot = buildEmptySeriesStepExecution()
+    const currentStep = exerciseSeriesProgress[exerciseKey]?.[stepId] ?? buildEmptySeriesStepExecution()
+    const nextDone = !currentStep.done
 
     setSeriesProgressByStudent((current) => {
       const studentMap = current[studentId] ?? {}
       const exerciseMap = studentMap[exerciseKey] ?? {}
-      const currentStep = exerciseMap[stepId] ?? buildEmptySeriesStepExecution()
-      stepSnapshot = currentStep
-      nextDone = !currentStep.done
+      const latestStep = exerciseMap[stepId] ?? buildEmptySeriesStepExecution()
 
       return {
         ...current,
@@ -273,8 +350,8 @@ export function StudentPortal() {
           [exerciseKey]: {
             ...exerciseMap,
             [stepId]: {
-              ...currentStep,
-              done: !currentStep.done,
+              ...latestStep,
+              done: nextDone,
             },
           },
         },
@@ -282,6 +359,14 @@ export function StudentPortal() {
     })
 
     if (!nextDone || !stepMeta) return
+
+    if (autoStartRest && stepMeta.rest && parseDurationToSeconds(stepMeta.rest)) {
+      applyRestTimer(
+        stepMeta.rest,
+        `Descanso ${stepMeta.stepLabel} - ${getExerciseDisplayName(stepMeta.exerciseName)}`,
+        true,
+      )
+    }
 
     const now = new Date()
     const dateKey = formatDateKey(now)
@@ -308,8 +393,8 @@ export function StudentPortal() {
         stepId,
         stepLabel: stepMeta.stepLabel,
         target: stepMeta.target,
-        load: stepSnapshot.load.trim(),
-        reps: stepSnapshot.reps.trim(),
+        load: currentStep.load.trim(),
+        reps: currentStep.reps.trim(),
       }
 
       return {
@@ -317,6 +402,33 @@ export function StudentPortal() {
         [studentId]: [nextEntry, ...studentEntries].slice(0, 1200),
       }
     })
+
+    // Envia a serie ao Supabase (via fila offline) para o personal acompanhar a carga.
+    if (
+      currentUser &&
+      studentPortal?.student.studentUserId === currentUser.id &&
+      !isSharedGuestStudentId(studentId)
+    ) {
+      const load = parseNumericMetric(currentStep.load)
+      const reps = parseNumericMetric(currentStep.reps)
+      enqueueSyncOperation({
+        type: 'setlog.add',
+        userId: currentUser.id,
+        log: {
+          id: `${studentId}-${exerciseKey}-${stepId}-${dateKey}`,
+          studentId,
+          exerciseKey,
+          exerciseName: stepMeta.exerciseName,
+          stepId,
+          stepLabel: stepMeta.stepLabel,
+          routineDay: stepMeta.routineDay,
+          load: load && load > 0 ? load : null,
+          reps: reps && reps > 0 ? Math.round(reps) : null,
+          completedAt: now.toISOString(),
+        },
+      })
+      void flushSyncQueue(currentUser.id)
+    }
   }
 
   const updateSeriesStepMetric = (
@@ -346,6 +458,34 @@ export function StudentPortal() {
     })
   }
 
+  const applySeriesStepMetrics = (
+    exerciseKey: string,
+    stepId: string,
+    load: string,
+    reps: string,
+  ) => {
+    if (!studentId) return
+    setSeriesProgressByStudent((current) => {
+      const studentMap = current[studentId] ?? {}
+      const exerciseMap = studentMap[exerciseKey] ?? {}
+      const currentStep = exerciseMap[stepId] ?? buildEmptySeriesStepExecution()
+      return {
+        ...current,
+        [studentId]: {
+          ...studentMap,
+          [exerciseKey]: {
+            ...exerciseMap,
+            [stepId]: {
+              ...currentStep,
+              load,
+              reps,
+            },
+          },
+        },
+      }
+    })
+  }
+
   const resetSeriesProgress = (exerciseKey: string) => {
     if (!studentId) return
     setSeriesProgressByStudent((current) => ({
@@ -367,11 +507,18 @@ export function StudentPortal() {
       stepLabel: nextStep.label,
       target: extractTargetReps(nextStep),
       routineDay: activeRoutine?.day ?? selectedDay,
+      rest: nextStep.rest,
     })
   }
 
-  const [studentTab, setStudentTab] = useState<'inicio' | 'treino' | 'agenda' | 'historico' | 'progresso'>('inicio')
+  const isGuestSharedRoutine = Boolean(
+    sharedRoutine && isSharedGuestStudentId(studentPortal?.student.id),
+  )
+  const [studentTab, setStudentTab] = useState<'inicio' | 'treino' | 'agenda' | 'historico' | 'progresso'>(() =>
+    isGuestSharedRoutine ? 'treino' : 'inicio',
+  )
   const [selectedRoutineDay, setSelectedRoutineDay] = useState('')
+  const [selectedRoutineFilter, setSelectedRoutineFilter] = useState('Todos')
   const workoutRoutineLabelByDay = useMemo(() => {
     const labels = new Map<string, string>()
     ;(studentPortal?.workout ?? []).forEach((exercise) => {
@@ -405,9 +552,18 @@ export function StudentPortal() {
   )
 
   const studentName = studentPortal?.student.name ?? ''
-  const studentFirstName = studentName.split(' ')[0] || studentName
-  const coachDisplayName = coachProfile.displayName.trim() || 'Coach Insane'
-  const coachTitle = coachProfile.title.trim() || 'Personal Trainer'
+  const studentFirstName = isGuestSharedRoutine
+    ? studentName
+    : studentName.split(' ')[0] || studentName
+  const coachDisplayName =
+    (isGuestSharedRoutine && sharedRoutine?.coachName?.trim()) ||
+    coachProfile.displayName.trim() ||
+    'Coach Insane'
+  const coachTitle = isGuestSharedRoutine
+    ? sharedRoutine?.source === 'opengym'
+      ? 'Rotina openGym • Execução direta no navegador'
+      : 'Treino via Link • Execução direta no navegador'
+    : coachProfile.title.trim() || 'Personal Trainer'
   const weeklyDoneCount = doneSessions.filter((id) => (studentPortal?.sessions ?? []).some((session) => session.id === id)).length
   const hasSelectedRoutine = sessionByDay.some((item) => item.day === selectedRoutineDay)
   const effectiveRoutineDay = (hasSelectedRoutine ? selectedRoutineDay : '') || sessionByDay[0]?.day || selectedDay
@@ -415,12 +571,38 @@ export function StudentPortal() {
   const activeRoutineDay = activeRoutine?.day ?? ''
   const allWorkout = studentPortal?.workout ?? []
   const targetRoutineDay = normalizeWorkoutDay(activeRoutineDay)
-  const activeRoutineWorkout = targetRoutineDay
+  const dayFilteredWorkout = targetRoutineDay
     ? allWorkout.filter((exercise) => {
       const exerciseDay = normalizeWorkoutDay(exercise.day ?? '') || extractWorkoutDayFromNote(exercise.note)
       return !exerciseDay || exerciseDay === targetRoutineDay
     })
     : allWorkout
+
+  const availableWorkoutRoutines = useMemo(() => {
+    const map = new Map<string, string>()
+    dayFilteredWorkout.forEach((exercise) => {
+      const code = normalizeWorkoutRoutine(exercise.routine ?? extractWorkoutRoutineFromNote(exercise.note))
+      const label = extractWorkoutRoutineLabelFromNote(exercise.note)
+      if (!map.has(code)) {
+        map.set(code, formatWorkoutRoutineName(code, label))
+      }
+    })
+    return Array.from(map.entries()).map(([code, display]) => ({ code, display }))
+  }, [dayFilteredWorkout])
+
+  const effectiveRoutineCodeFilter =
+    selectedRoutineFilter !== 'Todos' &&
+    availableWorkoutRoutines.some((item) => item.code === selectedRoutineFilter)
+      ? selectedRoutineFilter
+      : 'Todos'
+
+  const activeRoutineWorkout =
+    effectiveRoutineCodeFilter === 'Todos'
+      ? dayFilteredWorkout
+      : dayFilteredWorkout.filter((exercise) => {
+        const code = normalizeWorkoutRoutine(exercise.routine ?? extractWorkoutRoutineFromNote(exercise.note))
+        return code === effectiveRoutineCodeFilter
+      })
   const activeWorkoutRoutineLabel =
     activeRoutineWorkout
       .map((exercise) => extractWorkoutRoutineLabelFromNote(exercise.note))
@@ -428,6 +610,27 @@ export function StudentPortal() {
   const activeStudentVideoExerciseName =
     studentVideoExerciseName || activeRoutineWorkout[0]?.name || studentPortal?.workout[0]?.name || ''
   const portalAccess = getPortalAccessState(studentPortal?.student.accessEndDate)
+  const wakeLock = useWakeLock(studentTab === 'treino' && !portalAccess.blocked && keepScreenAwake)
+  const todayDateKey = formatDateKey(new Date())
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(autoRestStorageKey, String(autoStartRest))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [autoStartRest])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(wakeLockStorageKey, String(keepScreenAwake))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [keepScreenAwake])
+
   const collapseKeys = activeRoutineWorkout.map(
     (exercise, exerciseIndex) => `${studentPortal?.student.id ?? ''}::${exercise.name}::${exerciseIndex}`,
   )
@@ -481,6 +684,8 @@ export function StudentPortal() {
     return { perDay, maxCompletions }
   }, [seriesHistory])
 
+  const exerciseRecords = useMemo(() => computeExerciseRecords(seriesHistory).slice(0, 5), [seriesHistory])
+
   const topExercises = useMemo(() => {
     const byExercise = new Map<string, { name: string; count: number; load: number }>()
     seriesHistory.forEach((entry) => {
@@ -503,8 +708,12 @@ export function StudentPortal() {
       <header className="student-hero">
         <div className="student-hero-top">
           <img src="/if-brand-full.png" alt="Insane Fit" className="student-hero-logo" />
-          <button type="button" className="btn-ghost student-hero-signout" onClick={handleSignOut}>
-            Sair
+          <button
+            type="button"
+            className="btn-ghost student-hero-signout"
+            onClick={isGuestSharedRoutine ? exitSharedRoutine : handleSignOut}
+          >
+            {isGuestSharedRoutine ? 'Fechar link' : 'Sair'}
           </button>
         </div>
 
@@ -521,15 +730,54 @@ export function StudentPortal() {
         </div>
 
         <div className="student-hero-copy">
-          <h2>Bom treino, {studentFirstName}!</h2>
+          <h2>{isGuestSharedRoutine ? studentFirstName : `Bom treino, ${studentFirstName}!`}</h2>
           <p>
             Objetivo: {getStudentWorkoutType(studentPortal.student)} • Nível {getStudentTrainingLevel(studentPortal.student)}
           </p>
-          <p>{portalAccess.badge} • {portalAccess.hint}</p>
+          <p>
+            {isGuestSharedRoutine
+              ? `${studentPortal.workout.length} exercícios • Histórico e cargas salvos localmente neste aparelho`
+              : `${portalAccess.badge} • ${portalAccess.hint}`}
+          </p>
         </div>
       </header>
 
       <main className="student-portal-content">
+        {isGuestSharedRoutine && sharedRoutine && (
+          <section className="shared-routine-guest-banner" aria-label="Treino aberto por link">
+            <div className="shared-routine-guest-copy">
+              <strong>Modo Treino Rápido (Zero Login)</strong>
+              <span>
+                Os dados desta ficha viajam no próprio link. Marque séries e cargas normalmente.
+              </span>
+            </div>
+            <div className="shared-routine-guest-actions">
+              {selectedStudent && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    setWorkoutDraft(sharedRoutine.draftItems)
+                    setWorkoutBuilderOpen(true)
+                    setWorkoutBuilderStep('protocolo')
+                    setSyncMessage(
+                      `Rotina "${sharedRoutine.title}" carregada no rascunho de ${selectedStudent.name}. Revise e clique em Finalizar treino para salvar.`,
+                    )
+                    exitSharedRoutine()
+                    setAppMode('trainer')
+                    handleMenuClick('Treinos')
+                  }}
+                >
+                  Importar para {selectedStudent.name}
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={exitSharedRoutine}>
+                {hasTrainerWorkspace ? 'Voltar ao painel' : 'Sair do link'}
+              </button>
+            </div>
+          </section>
+        )}
+
         {syncMessage && <p className="status-line">{syncMessage}</p>}
 
         {portalAccess.blocked && (
@@ -684,6 +932,26 @@ export function StudentPortal() {
                 <div className="student-workout-head-actions">
                   <button
                     type="button"
+                    className={autoStartRest ? 'handsfree-toggle-chip active' : 'handsfree-toggle-chip'}
+                    aria-pressed={autoStartRest}
+                    onClick={() => setAutoStartRest((current) => !current)}
+                    title="Iniciar cronômetro automaticamente ao marcar uma série"
+                  >
+                    Auto-descanso {autoStartRest ? 'ON' : 'OFF'}
+                  </button>
+                  {wakeLock.supported && (
+                    <button
+                      type="button"
+                      className={keepScreenAwake ? 'handsfree-toggle-chip active' : 'handsfree-toggle-chip'}
+                      aria-pressed={keepScreenAwake}
+                      onClick={() => setKeepScreenAwake((current) => !current)}
+                      title="Evitar que a tela apague durante o treino"
+                    >
+                      Tela acesa {keepScreenAwake ? 'ON' : 'OFF'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     className="btn-secondary"
                     onClick={() =>
                       setCollapsedExercises((current) => {
@@ -716,12 +984,37 @@ export function StudentPortal() {
                   </button>
                 </div>
               </div>
+              {availableWorkoutRoutines.length > 1 && (
+                <div className="workout-flow-tabs" role="tablist" aria-label="Filtrar divisão do treino">
+                  <button
+                    type="button"
+                    className={effectiveRoutineCodeFilter === 'Todos' ? 'tab-chip active' : 'tab-chip'}
+                    onClick={() => setSelectedRoutineFilter('Todos')}
+                  >
+                    Todos ({dayFilteredWorkout.length})
+                  </button>
+                  {availableWorkoutRoutines.map((item) => (
+                    <button
+                      key={`portal-routine-tab-${item.code}`}
+                      type="button"
+                      className={effectiveRoutineCodeFilter === item.code ? 'tab-chip active' : 'tab-chip'}
+                      onClick={() => setSelectedRoutineFilter(item.code)}
+                    >
+                      {item.display}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="exercise-list">
                 {activeRoutineWorkout.length === 0 && (
                   <p className="empty-line">Seu personal ainda não publicou um treino para você.</p>
                 )}
                 {activeRoutineWorkout.map((exercise, exerciseIndex) => {
-                  const source = findLibraryExerciseByName(exercise.name)
+                  const source =
+                    mergedExerciseLibrary.find(
+                      (item) => normalizeExerciseKey(item.name) === normalizeExerciseKey(exercise.name),
+                    ) ?? findLibraryExerciseByName(exercise.name)
                   const isVideoSelected =
                     studentDemoContext?.exerciseName === exercise.name ||
                     (!studentDemoContext && activeStudentVideoExerciseName === exercise.name)
@@ -748,6 +1041,7 @@ export function StudentPortal() {
                     exercise.name,
                     source?.muscleGroup,
                     videoAttachment,
+                    source?.imageUrl,
                   )
                   const completedSteps = seriesSteps.filter(
                     (step) => exerciseSeriesProgress[exerciseKey]?.[step.id]?.done,
@@ -886,6 +1180,17 @@ export function StudentPortal() {
                                     exerciseSeriesProgress[exerciseKey]?.[step.id] ?? buildEmptySeriesStepExecution()
                                   const isMarked = Boolean(stepProgress.done)
                                   const targetReps = extractTargetReps(step)
+                                  const previousExecution = findPreviousStepExecution(
+                                    seriesHistory,
+                                    exerciseKey,
+                                    step.id,
+                                    todayDateKey,
+                                    exercise.name,
+                                    step.label,
+                                  )
+                                  const prevLabel = previousExecution
+                                    ? `${previousExecution.load ? `${previousExecution.load}kg` : ''}${previousExecution.load && previousExecution.reps ? ' × ' : ''}${previousExecution.reps ? `${previousExecution.reps}r` : ''}`
+                                    : ''
                                   return (
                                     <div key={step.id} className={isMarked ? 'series-step done' : 'series-step'}>
                                       <span className="series-order-badge">{stepIndex + 1}a</span>
@@ -894,7 +1199,7 @@ export function StudentPortal() {
                                         <input
                                           type="text"
                                           inputMode="decimal"
-                                          placeholder="kg"
+                                          placeholder={previousExecution?.load || 'kg'}
                                           value={stepProgress.load}
                                           onChange={(event) =>
                                             updateSeriesStepMetric(exerciseKey, step.id, 'load', event.target.value)
@@ -905,7 +1210,7 @@ export function StudentPortal() {
                                         <input
                                           type="text"
                                           inputMode="numeric"
-                                          placeholder="reps"
+                                          placeholder={previousExecution?.reps || 'reps'}
                                           value={stepProgress.reps}
                                           onChange={(event) =>
                                             updateSeriesStepMetric(exerciseKey, step.id, 'reps', event.target.value)
@@ -921,25 +1226,45 @@ export function StudentPortal() {
                                             stepLabel: step.label,
                                             target: targetReps,
                                             routineDay: activeRoutine?.day ?? selectedDay,
+                                            rest: step.rest,
                                           })
                                         }
                                         aria-label={isMarked ? 'Série marcada' : 'Marcar série'}
                                       >
                                         {isMarked ? '✓' : ''}
                                       </button>
-                                      <button
-                                        type="button"
-                                        className="series-rest-btn"
-                                        onClick={() =>
-                                          applyRestTimer(
-                                            step.rest,
-                                            `Descanso ${step.label} - ${getExerciseDisplayName(exercise.name)}`,
-                                            true,
-                                          )
-                                        }
-                                      >
-                                        Descanso {step.rest}
-                                      </button>
+                                      <div className="series-step-extras">
+                                        <button
+                                          type="button"
+                                          className="series-rest-btn"
+                                          onClick={() =>
+                                            applyRestTimer(
+                                              step.rest,
+                                              `Descanso ${step.label} - ${getExerciseDisplayName(exercise.name)}`,
+                                              true,
+                                            )
+                                          }
+                                        >
+                                          Descanso {step.rest}
+                                        </button>
+                                        {previousExecution && (
+                                          <button
+                                            type="button"
+                                            className="series-prev-pill"
+                                            onClick={() =>
+                                              applySeriesStepMetrics(
+                                                exerciseKey,
+                                                step.id,
+                                                previousExecution.load,
+                                                previousExecution.reps,
+                                              )
+                                            }
+                                            title="Toque para preencher com carga e repetições do treino anterior"
+                                          >
+                                            Ant: {prevLabel}
+                                          </button>
+                                        )}
+                                      </div>
                                     </div>
                                   )
                                 })}
@@ -1010,7 +1335,7 @@ export function StudentPortal() {
                         className="demo-link"
                         href={studentDemoContext.activeOption.rawUrl}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                       >
                         Abrir arquivo original
                       </a>
@@ -1049,7 +1374,7 @@ export function StudentPortal() {
                       <div key={entry.id} className="student-history-entry">
                         <div>
                           <strong>{getExerciseDisplayName(entry.exerciseName)}</strong>
-                          <p>{entry.stepLabel} • alvo {entry.target}</p>
+                          <p>{entry.stepLabel}{entry.target ? ` • alvo ${entry.target}` : ''}</p>
                         </div>
                         <div className="student-history-metrics">
                           <span>{entry.load || '-'} kg</span>
@@ -1102,6 +1427,19 @@ export function StudentPortal() {
                 <span>Repetições (7d)</span>
                 <strong>{progressTrend.perDay.reduce((sum, item) => sum + item.totalReps, 0)}</strong>
               </div>
+            </div>
+
+            <div className="student-progress-top">
+              <h4>Recordes (1RM estimado)</h4>
+              {exerciseRecords.length === 0 && <p className="empty-line">Registre carga e repetições para ver seus recordes.</p>}
+              {exerciseRecords.map((record) => (
+                <div key={record.name} className="student-progress-top-row">
+                  <strong>{getExerciseDisplayName(record.name)}</strong>
+                  <span>
+                    {record.oneRepMax.toFixed(1)} kg · {record.load}kg × {record.reps} · {record.dateLabel}
+                  </span>
+                </div>
+              ))}
             </div>
 
             <div className="student-progress-top">
@@ -1164,6 +1502,8 @@ export function StudentPortal() {
           </section>
         )}
       </main>
+
+      {studentTab === 'treino' && !portalAccess.blocked && <FloatingRestTimer />}
 
       <nav className="student-bottom-nav">
         <button
